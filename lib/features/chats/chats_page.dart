@@ -16,6 +16,7 @@ import '../../widgets/brand_logo.dart';
 import '../../widgets/privacy_guard.dart';
 import '../calls/call_screen.dart';
 import 'chat_dialogs.dart';
+import 'my_space.dart';
 import 'composer.dart';
 import 'contact_info_panel.dart';
 import 'media_viewer.dart';
@@ -232,6 +233,28 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   void _open(DemoChat c) {
+    // My Space asks for the App Password first (when one is set and it has
+    // content), the same as the phone.
+    if (_live && _repo.isMySpace(c)) {
+      _openMySpaceGated(c);
+      return;
+    }
+    _openNow(c);
+  }
+
+  Future<void> _openMySpaceGated(DemoChat c) async {
+    if (await _repo.appPasswordSet() && await _repo.mySpaceHasContent(c.id)) {
+      if (!mounted) return;
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (_) => PasswordGateDialog(verify: _repo.verifyAppPassword),
+      );
+      if (ok != true || !mounted) return;
+    }
+    _openNow(c);
+  }
+
+  void _openNow(DemoChat c) {
     if (_live && !c.isLocked) _rememberChat(c.id);
     setState(() {
       if (_selectedId != c.id) _replyTo = null;
@@ -299,6 +322,16 @@ class _ChatsPageState extends State<ChatsPage> {
   Future<void> _react(DemoMessage m, String emoji) async {
     final feed = _feed;
     if (feed == null) return;
+    // A reaction can't be removed or changed once it is over 48 hours old
+    // (the server enforces this too).
+    final changing = m.myReaction != null;
+    final at = m.createdAt;
+    if (changing &&
+        at != null &&
+        DateTime.now().difference(at).inHours >= 48) {
+      _toast("Reactions can't be removed after 48 hours");
+      return;
+    }
     await _guard(() => feed.react(m, emoji), 'Could not react. Try again.');
   }
 
@@ -1343,14 +1376,17 @@ class _ChatTileState extends State<_ChatTile> {
                 ),
                 child: Row(
                   children: [
-                    Avatar(
-                      name: chat.name,
-                      color: chat.avatarColor,
-                      photoUrl: chat.avatarUrl,
-                      isGroup: chat.isGroup,
-                      isOnline: chat.isOnline,
-                      size: 54,
-                    ),
+                    if (ChatRepo.instance.isMySpace(chat))
+                      mySpaceAvatar(54)
+                    else
+                      Avatar(
+                        name: chat.name,
+                        color: chat.avatarColor,
+                        photoUrl: chat.avatarUrl,
+                        isGroup: chat.isGroup,
+                        isOnline: chat.isOnline,
+                        size: 54,
+                      ),
                     const SizedBox(width: 14),
                     Expanded(
                       child: Column(
@@ -1851,6 +1887,17 @@ class _ConversationHeader extends StatelessWidget {
     void soon(String what) => ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(content: Text('$what is coming soon.')));
+    final mySpace = ChatRepo.instance.isMySpace(chat);
+    void openInfo() => mySpace
+        ? openMySpaceProfile(
+            context,
+            conversationId: chat.id,
+            onChatTheme: onChatTheme,
+            onClearChat: onClearChat == null
+                ? null
+                : () async => onClearChat!(),
+          )
+        : onOpenInfo();
     return Container(
       height: 74,
       padding: EdgeInsets.only(left: onBack != null ? 4 : 24, right: 12),
@@ -1871,18 +1918,21 @@ class _ConversationHeader extends StatelessWidget {
               waitDuration: const Duration(milliseconds: 600),
               child: InkWell(
                 borderRadius: BorderRadius.circular(12),
-                onTap: onOpenInfo,
+                onTap: openInfo,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
                   child: Row(
                     children: [
-                      Avatar(
-                        name: chat.name,
-                        color: chat.avatarColor,
-                        photoUrl: chat.avatarUrl,
-                        isGroup: chat.isGroup,
-                        size: 48,
-                      ),
+                      if (mySpace)
+                        mySpaceAvatar(48)
+                      else
+                        Avatar(
+                          name: chat.name,
+                          color: chat.avatarColor,
+                          photoUrl: chat.avatarUrl,
+                          isGroup: chat.isGroup,
+                          size: 48,
+                        ),
                       const SizedBox(width: 14),
                       Expanded(
                         child: Column(
@@ -1900,7 +1950,15 @@ class _ConversationHeader extends StatelessWidget {
                               ),
                             ),
                             const SizedBox(height: 3),
-                            if (typingText != null)
+                            if (mySpace)
+                              const Text(
+                                ChatRepo.mySpaceSubtitle,
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  color: AppColors.meta,
+                                ),
+                              )
+                            else if (typingText != null)
                               Text(
                                 typingText!,
                                 style: const TextStyle(
@@ -1946,7 +2004,10 @@ class _ConversationHeader extends StatelessWidget {
               ),
             ),
           ),
-          if (restricted)
+          // My Space has no call icons, online dot or bell.
+          if (mySpace)
+            const SizedBox.shrink()
+          else if (restricted)
             IconButton(
               tooltip: 'Bimp',
               onPressed: onBimp,
@@ -1980,7 +2041,7 @@ class _ConversationHeader extends StatelessWidget {
             onSelected: (v) {
               switch (v) {
                 case 0:
-                  onOpenInfo();
+                  openInfo();
                 case 1:
                   onChatTheme();
                 case 2:
@@ -1992,7 +2053,11 @@ class _ConversationHeader extends StatelessWidget {
             itemBuilder: (_) => [
               PopupMenuItem(
                 value: 0,
-                child: Text(chat.isGroup ? 'Group info' : 'Contact info'),
+                child: Text(
+                  mySpace
+                      ? 'My Space info'
+                      : (chat.isGroup ? 'Group info' : 'Contact info'),
+                ),
               ),
               const PopupMenuItem(value: 1, child: Text('Chat theme')),
               const PopupMenuItem(value: 2, child: Text('Clear chat')),

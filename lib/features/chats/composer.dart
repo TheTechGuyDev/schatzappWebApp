@@ -10,6 +10,7 @@ import '../../platform/voice_recorder.dart';
 import '../../platform/web_files.dart';
 import '../../theme/app_theme.dart';
 import 'message_bubble.dart' show bubbleShadow;
+import 'stickers.dart';
 
 const _gradient = LinearGradient(
   begin: Alignment.topLeft,
@@ -102,6 +103,22 @@ class _ChatComposerState extends State<ChatComposer> {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  void _openStickers() {
+    final feed = widget.feed;
+    if (feed == null) {
+      _toast('Sign in with your phone to send stickers.');
+      return;
+    }
+    showStickerPicker(
+      context,
+      onSend: (url) {
+        feed.sendSticker(url).catchError((_) {
+          if (mounted) _toast('Sticker not sent. Check your connection.');
+        });
+      },
+    );
   }
 
   void _toast(String text) => ScaffoldMessenger.of(context)
@@ -321,7 +338,19 @@ class _ChatComposerState extends State<ChatComposer> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                if (!widget.restricted)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 5),
+                    child: IconButton(
+                      tooltip: 'Stickers',
+                      onPressed: _openStickers,
+                      icon: const Icon(
+                        Icons.emoji_emotions_outlined,
+                        color: AppColors.meta,
+                      ),
+                    ),
+                  ),
+                const SizedBox(width: 4),
               ],
             ),
           ),

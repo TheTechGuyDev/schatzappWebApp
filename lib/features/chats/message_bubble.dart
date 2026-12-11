@@ -90,7 +90,8 @@ class _MessageBubbleState extends State<MessageBubble> {
     final maxW = MediaQuery.sizeOf(context).width * (compact ? 0.72 : 0.42);
 
     final isMedia = m.isMedia;
-    final onPurple = mine && theme == null && !isMedia;
+    final isSticker = m.kind == MessageKind.sticker;
+    final onPurple = mine && theme == null && !isMedia && !isSticker;
     final Color bg = onPurple
         ? const Color(0xFF9A4BEB)
         : (mine
@@ -146,6 +147,7 @@ class _MessageBubbleState extends State<MessageBubble> {
         subtitle: 'Open the mobile app to view',
         onColor: dark,
       ),
+      MessageKind.sticker => _Sticker(url: m.mediaUrl ?? ''),
       _ => Text(
         m.text.isEmpty ? 'Message not supported on web yet' : m.text,
         style: TextStyle(
@@ -199,12 +201,14 @@ class _MessageBubbleState extends State<MessageBubble> {
     );
 
     final bubble = Container(
-      padding: isMedia
-          ? const EdgeInsets.all(4)
-          : const EdgeInsets.fromLTRB(14, 9, 12, 8),
+      padding: isSticker
+          ? EdgeInsets.zero
+          : (isMedia
+                ? const EdgeInsets.all(4)
+                : const EdgeInsets.fromLTRB(14, 9, 12, 8)),
       decoration: BoxDecoration(
-        color: onPurple ? null : bg,
-        gradient: onPurple
+        color: isSticker ? Colors.transparent : (onPurple ? null : bg),
+        gradient: (onPurple && !isSticker)
             ? const LinearGradient(
                 colors: [Color(0xFFA557EE), Color(0xFF8E3FE8)],
               )
@@ -215,7 +219,7 @@ class _MessageBubbleState extends State<MessageBubble> {
           bottomLeft: Radius.circular(mine ? 16 : 4),
           bottomRight: Radius.circular(mine ? 4 : 16),
         ),
-        boxShadow: onPurple ? null : bubbleShadow,
+        boxShadow: (onPurple || isSticker) ? null : bubbleShadow,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -942,5 +946,34 @@ class _CallInfo {
         ? Icons.videocam_outlined
         : (mine ? Icons.call_made : Icons.call_received);
     return _CallInfo(title, status, icon, missed);
+  }
+}
+
+/// A sticker: about 150px, no bubble background and no padding.
+/// `asset:schatz_NN` maps to the bundled webp; anything else is a URL.
+class _Sticker extends StatelessWidget {
+  const _Sticker({required this.url});
+  final String url;
+
+  @override
+  Widget build(BuildContext context) {
+    const size = 150.0;
+    if (url.startsWith('asset:')) {
+      return Image.asset(
+        'assets/stickers/${url.substring(6)}.webp',
+        width: size,
+        height: size,
+        fit: BoxFit.contain,
+        errorBuilder: (_, _, _) => const SizedBox(width: size, height: size),
+      );
+    }
+    if (url.isEmpty) return const SizedBox(width: size, height: size);
+    return Image.network(
+      url,
+      width: size,
+      height: size,
+      fit: BoxFit.contain,
+      errorBuilder: (_, _, _) => const SizedBox(width: size, height: size),
+    );
   }
 }

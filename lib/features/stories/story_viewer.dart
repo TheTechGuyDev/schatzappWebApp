@@ -490,6 +490,7 @@ class _StoryPlayerState extends State<StoryPlayer>
                               controller: _reply,
                               focusNode: _replyFocus,
                               onSubmitted: (_) => _sendReply(),
+                              cursorColor: Colors.white,
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 14,

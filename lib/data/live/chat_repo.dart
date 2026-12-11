@@ -30,7 +30,7 @@ class ChatRepo extends ChangeNotifier {
   Future<void> start() async {
     if (_started || uid == null) return;
     _started = true;
-    await Future.wait([refresh(), _loadMe()]);
+    await Future.wait([refresh(), _loadMe(), loadMySpaceIds()]);
     _channel = _sb
         .channel('web-chatlist-$uid')
         .onPostgresChanges(
@@ -243,11 +243,15 @@ class ChatRepo extends ChangeNotifier {
   }) {
     final group = r['type'] == 'group';
     final other = r['other_user_id'] as String?;
-    final name = (!group && other != null && saved[other] != null)
-        ? saved[other]!
-        : ((r['display_name'] as String?)?.trim().isNotEmpty == true
-              ? r['display_name'] as String
-              : (group ? 'Group' : 'SchatzApp user'));
+    final isMine = !group && other != null && other == me;
+    if (isMine) mySpaceIds.add(r['conversation_id'] as String);
+    final name = isMine
+        ? mySpaceName
+        : (!group && other != null && saved[other] != null)
+              ? saved[other]!
+              : ((r['display_name'] as String?)?.trim().isNotEmpty == true
+                    ? r['display_name'] as String
+                    : (group ? 'Group' : 'SchatzApp user'));
     final type = (r['last_message_type'] as String?) ?? '';
     final lastAt = DateTime.tryParse('${r['last_message_at'] ?? ''}')
         ?.toLocal();
@@ -440,6 +444,107 @@ class ChatRepo extends ChangeNotifier {
       return r?['private_lock'] == true;
     } catch (_) {
       return false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // My Space (a private chat with yourself) - SQL 031.
+  // ---------------------------------------------------------------------
+
+  /// Ids of my chat(s) with myself, so the chat list shows them as My Space.
+  final Set<String> mySpaceIds = <String>{};
+  String? _mySpaceId;
+
+  /// Display name and subtitle used everywhere for My Space.
+  static const mySpaceName = 'My Space';
+  static const mySpaceSubtitle = 'Notes, photos and voice notes for yourself';
+
+  /// True when a chat-list row is My Space (a self-chat).
+  bool isMySpace(DemoChat c) {
+    final other = c.otherUserId ?? '';
+    if (other.isNotEmpty && other == uid) return true;
+    return mySpaceIds.contains(c.id);
+  }
+
+  Future<void> loadMySpaceIds() async {
+    final me = uid;
+    if (me == null) return;
+    try {
+      final rows = await _sb
+          .from('conversations')
+          .select('id')
+          .eq('user_a_id', me)
+          .eq('user_b_id', me);
+      for (final r in rows as List) {
+        final id = r['id']?.toString();
+        if (id != null && id.isNotEmpty) mySpaceIds.add(id);
+      }
+    } catch (_) {}
+  }
+
+  /// The My Space conversation id (find or create via SQL 031).
+  Future<String?> mySpaceConversation() async {
+    if (_mySpaceId != null) return _mySpaceId;
+    final me = uid;
+    if (me == null) return null;
+    try {
+      final id = await _sb.rpc('my_space_conversation');
+      if (id != null && '$id'.isNotEmpty) {
+        mySpaceIds.add('$id');
+        return _mySpaceId = '$id';
+      }
+    } catch (_) {}
+    try {
+      final row = await _sb
+          .from('conversations')
+          .select('id')
+          .eq('user_a_id', me)
+          .eq('user_b_id', me)
+          .limit(1)
+          .maybeSingle();
+      final id = row?['id']?.toString();
+      if (id != null && id.isNotEmpty) {
+        mySpaceIds.add(id);
+        return _mySpaceId = id;
+      }
+    } catch (_) {}
+    try {
+      final id = await directConversationWith(me);
+      if (id.isNotEmpty) {
+        mySpaceIds.add(id);
+        return _mySpaceId = id;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// True when the user has set an App Password (profiles.app_password_hash).
+  Future<bool> appPasswordSet() async {
+    final me = uid;
+    if (me == null) return false;
+    try {
+      final row = await _sb
+          .from('profiles')
+          .select('app_password_hash')
+          .eq('id', me)
+          .maybeSingle();
+      return ((row?['app_password_hash'] as String?) ?? '').isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// True when My Space holds at least one message.
+  Future<bool> mySpaceHasContent(String conversationId) async {
+    try {
+      final rows = await _sb
+          .from('messages')
+          .select('id')
+          .eq('conversation_id', conversationId)
+          .limit(1);
+      return (rows as List).isNotEmpty;
+    } catch (_) {
+      return true; // Can't tell: stay safe and ask for the password.
     }
   }
 
@@ -728,6 +833,8 @@ String previewFor(String type, String? content) {
           : 'Voice call';
     case 'gift_card':
       return 'Gift card';
+    case 'sticker':
+      return '🙂 Sticker';
     case '':
       return '';
     default:

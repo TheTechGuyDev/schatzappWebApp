@@ -78,7 +78,7 @@ class DemoChat {
   final int mutualContacts;
 }
 
-enum MessageKind { text, image, video, voice, document, call, gift, other }
+enum MessageKind { text, image, video, voice, document, call, gift, sticker, other }
 
 class DemoMessage {
   const DemoMessage({

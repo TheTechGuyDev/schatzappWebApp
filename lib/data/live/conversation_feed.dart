@@ -214,6 +214,7 @@ class ConversationFeed extends ChangeNotifier {
     'image' || 'image_group' => MessageKind.image,
     'video' => MessageKind.video,
     'voice_note' || 'audio' => MessageKind.voice,
+    'sticker' => MessageKind.sticker,
     'document' => MessageKind.document,
     'call' => MessageKind.call,
     'gift_card' => MessageKind.gift,
@@ -315,6 +316,33 @@ class ConversationFeed extends ChangeNotifier {
         'reply_to_content': replyPreview(replyTo),
         'reply_to_is_own': replyTo.isMine,
       },
+    };
+    _pending.add({
+      ...row,
+      'id': clientId,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+      '_pending': true,
+    });
+    _emit();
+    try {
+      await _sb.from('messages').insert(row);
+    } catch (e) {
+      _pending.removeWhere((p) => p['client_id'] == clientId);
+      _emit();
+      rethrow;
+    }
+  }
+
+  /// Sends a sticker. [mediaUrl] is 'asset:schatz_NN' for a built-in sticker
+  /// or a public image URL for a custom one (same format as the phone).
+  Future<void> sendSticker(String mediaUrl) async {
+    final clientId = 'c_${DateTime.now().microsecondsSinceEpoch}';
+    final row = {
+      'conversation_id': conversationId,
+      'sender_id': _me,
+      'message_type': 'sticker',
+      'media_url': mediaUrl,
+      'client_id': clientId,
     };
     _pending.add({
       ...row,
