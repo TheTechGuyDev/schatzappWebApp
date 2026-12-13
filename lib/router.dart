@@ -7,6 +7,7 @@ import 'features/chats/chats_page.dart';
 import 'features/get_app/get_app_page.dart';
 import 'features/profile/profile_page.dart';
 import 'features/stories/stories_page.dart';
+import 'features/ai_companion/ai_companion_page.dart';
 import 'features/wallet/wallet_page.dart';
 import 'platform/device_check.dart';
 import 'shell/app_shell.dart';
@@ -50,6 +51,11 @@ final appRouter = GoRouter(
         GoRoute(
           path: StoriesPage.routePath,
           pageBuilder: (_, _) => const NoTransitionPage(child: StoriesPage()),
+        ),
+        GoRoute(
+          path: AiCompanionPage.routePath,
+          pageBuilder: (_, _) =>
+              const NoTransitionPage(child: AiCompanionPage()),
         ),
         GoRoute(
           path: ProfilePage.routePath,

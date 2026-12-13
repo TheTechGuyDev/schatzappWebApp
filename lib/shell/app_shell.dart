@@ -44,6 +44,7 @@ const _navItems = [
   _NavItem('/calls', 'Calls', NavIconKind.calls),
   _NavItem('/wallets', 'Wallets', NavIconKind.wallets),
   _NavItem('/stories', 'Stories', NavIconKind.stories),
+  _NavItem('/ai-companion', 'AI Companion', NavIconKind.aiCompanion),
   _NavItem('/profile', 'Profile', NavIconKind.profile),
 ];
 

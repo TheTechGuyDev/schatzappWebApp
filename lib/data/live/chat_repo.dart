@@ -84,6 +84,9 @@ class ChatRepo extends ChangeNotifier {
   Future<void> refresh() async {
     final me = uid;
     if (me == null) return;
+    // Know my self-chat ids before building the list so My Space never shows
+    // as "SchatzApp user".
+    await loadMySpaceIds();
     try {
       final rows = List<Map<String, dynamic>>.from(
         await _sb
@@ -243,8 +246,12 @@ class ChatRepo extends ChangeNotifier {
   }) {
     final group = r['type'] == 'group';
     final other = r['other_user_id'] as String?;
-    final isMine = !group && other != null && other == me;
-    if (isMine) mySpaceIds.add(r['conversation_id'] as String);
+    final convId = r['conversation_id'] as String;
+    // My Space: a self-chat. The view may give other_user_id as me, empty or
+    // null, so also match by the known self-chat ids.
+    final isMine =
+        !group && ((other != null && other == me) || mySpaceIds.contains(convId));
+    if (isMine) mySpaceIds.add(convId);
     final name = isMine
         ? mySpaceName
         : (!group && other != null && saved[other] != null)

@@ -1,5 +1,6 @@
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../auth/web_auth.dart';
 import '../../data/demo_data.dart';
@@ -30,8 +31,10 @@ class StoriesPage extends StatefulWidget {
 
 enum _Tab { simplified, forYou, privacy }
 
-class _StoriesPageState extends State<StoriesPage> {
+class _StoriesPageState extends State<StoriesPage>
+    with WidgetsBindingObserver {
   _Tab _tab = _Tab.simplified;
+  RealtimeChannel? _statusCh;
   String _q = '';
   final List<StoryItem> _myItems = [];
   late List<DemoPost> _feed = _live ? const [] : _shuffleFeed();
@@ -60,7 +63,45 @@ class _StoriesPageState extends State<StoriesPage> {
   @override
   void initState() {
     super.initState();
-    if (_live) _load();
+    if (_live) {
+      _load();
+      WidgetsBinding.instance.addObserver(this);
+      // Stay in sync with the phone: refresh when any story changes.
+      _statusCh = Supabase.instance.client
+          .channel('web-statuses-sync')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.insert,
+            schema: 'public',
+            table: 'statuses',
+            callback: (_) => _syncRefresh(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.delete,
+            schema: 'public',
+            table: 'statuses',
+            callback: (_) => _syncRefresh(),
+          )
+          .subscribe();
+    }
+  }
+
+  @override
+  void dispose() {
+    _statusCh?.unsubscribe();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Refresh when the browser tab regains focus.
+    if (state == AppLifecycleState.resumed) _syncRefresh();
+  }
+
+  void _syncRefresh() {
+    if (!mounted || !_live) return;
+    _load();
+    if (_tab == _Tab.forYou) _loadFeed();
   }
 
   Future<void> _load() async {
