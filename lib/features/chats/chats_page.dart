@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -17,6 +18,7 @@ import '../../widgets/privacy_guard.dart';
 import '../calls/call_screen.dart';
 import 'chat_dialogs.dart';
 import 'my_space.dart';
+
 import 'composer.dart';
 import 'contact_info_panel.dart';
 import 'media_viewer.dart';
@@ -233,6 +235,12 @@ class _ChatsPageState extends State<ChatsPage> {
   }
 
   void _open(DemoChat c) {
+    // The AI Companion opens its own page (same as the left-menu item).
+    if (c.id.startsWith('ai-companion:')) {
+      setState(() => _selectedId = c.id);
+      context.go('/ai-companion');
+      return;
+    }
     // My Space asks for the App Password first (when one is set and it has
     // content), the same as the phone.
     if (_live && _repo.isMySpace(c)) {
@@ -713,7 +721,7 @@ class _ChatsPageState extends State<ChatsPage> {
         if (c != null && (!c.isLocked || _privateMode)) {
           _open(c);
         } else if (c != null) {
-          _toast('Private group created. Find it in Private Chats.');
+          _toast("Private group created. On your phone it's in Private Chats.");
         } else {
           _toast('Group created.');
         }
@@ -1393,7 +1401,9 @@ class _ChatTileState extends State<_ChatTile> {
                 ),
                 child: Row(
                   children: [
-                    if (ChatRepo.instance.isMySpace(chat))
+                    if (chat.id.startsWith('ai-companion:'))
+                      aiCompanionAvatar(54, chat.name)
+                    else if (ChatRepo.instance.isMySpace(chat))
                       mySpaceAvatar(54)
                     else
                       Avatar(
@@ -1409,15 +1419,25 @@ class _ChatTileState extends State<_ChatTile> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            chat.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.heading,
-                            ),
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  chat.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.heading,
+                                  ),
+                                ),
+                              ),
+                              if (chat.id.startsWith('ai-companion:')) ...[
+                                const SizedBox(width: 6),
+                                _aiPill(),
+                              ],
+                            ],
                           ),
                           if (chat.preview.isNotEmpty) ...[
                             const SizedBox(height: 4),
@@ -2267,3 +2287,66 @@ String _dayLabel(DateTime? d) {
   ];
   return '${d.day} ${months[d.month - 1]} ${d.year}';
 }
+/// Round purple-gradient avatar with the companion's first letter and a
+/// sparkle badge, for the AI Companion chat-list row.
+Widget aiCompanionAvatar(double size, String name) {
+  final letter = name.isNotEmpty ? name[0].toUpperCase() : 'A';
+  return Container(
+    width: size,
+    height: size,
+    decoration: const BoxDecoration(
+      shape: BoxShape.circle,
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xFFB991F5), Color(0xFF7B3FE4)],
+      ),
+    ),
+    alignment: Alignment.center,
+    child: Stack(
+      alignment: Alignment.center,
+      children: [
+        Text(
+          letter,
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: size * 0.42,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        Positioned(
+          right: 0,
+          bottom: 0,
+          child: Container(
+            padding: const EdgeInsets.all(2),
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.auto_awesome,
+              size: 12,
+              color: AppColors.primary,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget _aiPill() => Container(
+  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+  decoration: BoxDecoration(
+    color: AppColors.primary.withValues(alpha: 0.12),
+    borderRadius: BorderRadius.circular(5),
+  ),
+  child: const Text(
+    'AI',
+    style: TextStyle(
+      fontSize: 10,
+      fontWeight: FontWeight.w700,
+      color: AppColors.primary,
+    ),
+  ),
+);

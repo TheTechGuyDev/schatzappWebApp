@@ -5,6 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../demo_data.dart';
+import 'ai_companion_repo.dart';
+import 'sync_hub.dart';
 
 /// Live chat data from the same Supabase tables as the mobile app, kept in
 /// sync with Realtime. Mirrors the mobile ChatListPanel and ChatThread logic.
@@ -45,11 +47,89 @@ class ChatRepo extends ChangeNotifier {
           table: 'conversation_participants',
           callback: (_) => _schedule(),
         )
+        // Group info, new/removed/converted groups.
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'conversations',
+          callback: (_) => _schedule(),
+        )
+        // AI Companion row preview/time and rename/create/delete.
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'ai_companion_messages',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: uid!,
+          ),
+          callback: (_) => _schedule(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'ai_companions',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: uid!,
+          ),
+          callback: (_) => _schedule(),
+        )
+        // Saved contact names changed on the phone.
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'contacts',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'owner_id',
+            value: uid!,
+          ),
+          callback: (_) => _schedule(),
+        )
+        // Block / unblock on the phone.
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'blocked_users',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'blocker_id',
+            value: uid!,
+          ),
+          callback: (_) => _schedule(),
+        )
+        // Reaction chips/badges on chat rows.
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'reaction_alerts',
+          callback: (_) => _schedule(),
+        )
+        // My own profile name/photo/about.
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'profiles',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: uid!,
+          ),
+          callback: (_) {
+            _loadMe();
+            _schedule();
+          },
+        )
         .subscribe();
+    SyncHub.instance.register(refresh);
   }
 
   Future<void> stop() async {
     _started = false;
+    SyncHub.instance.unregister(refresh);
     _debounce?.cancel();
     await _channel?.unsubscribe();
     _channel = null;
@@ -95,6 +175,10 @@ class ChatRepo extends ChangeNotifier {
             .order('is_pinned', ascending: false)
             .order('last_message_at', ascending: false),
       );
+
+      // The AI Companion lives in its own tables, so add it as one row that
+      // sorts with the normal chats (below pinned) by its last message.
+      await _appendCompanionRow(rows);
 
       // Pinned chats stay in pin order (newest pin on top, like WhatsApp);
       // a new message never moves them. Others follow by latest message.
@@ -234,6 +318,40 @@ class ChatRepo extends ChangeNotifier {
     }
   }
 
+  /// Adds the AI Companion as one chat-list row (if the user has a companion).
+  Future<void> _appendCompanionRow(List<Map<String, dynamic>> rows) async {
+    try {
+      final comp = await AiCompanionRepo.instance.companion();
+      if (comp == null) return;
+      final last = await _sb
+          .from('ai_companion_messages')
+          .select('content, image_path, role, created_at')
+          .eq('companion_id', comp.id)
+          .order('created_at', ascending: false)
+          .limit(1)
+          .maybeSingle();
+      String preview;
+      if (last == null) {
+        preview = 'Say hi to ${comp.name} 👋';
+      } else {
+        final mine = last['role'] == 'user';
+        final content = '${last['content'] ?? ''}'.trim();
+        final hasImg = (last['image_path'] as String?) != null;
+        final body = content.isNotEmpty ? content : (hasImg ? '📷 Photo' : '');
+        preview = mine ? 'You: $body' : body;
+      }
+      rows.add({
+        'conversation_id': 'ai-companion:${comp.id}',
+        'type': 'ai_companion',
+        'is_pinned': false,
+        'last_message_at': last?['created_at'],
+        '_companion_name': comp.name,
+        '_companion_kind': comp.kind,
+        '_companion_preview': preview,
+      });
+    } catch (_) {}
+  }
+
   DemoChat _toChat(
     Map<String, dynamic> r, {
     required String me,
@@ -244,6 +362,17 @@ class ChatRepo extends ChangeNotifier {
     required Map<String, DateTime> otherReadAt,
     required Set<String> noReceipt,
   }) {
+    if (r['type'] == 'ai_companion') {
+      final at = DateTime.tryParse('${r['last_message_at'] ?? ''}')?.toLocal();
+      return DemoChat(
+        id: r['conversation_id'] as String,
+        name: '${r['_companion_name'] ?? 'Companion'}',
+        preview: '${r['_companion_preview'] ?? ''}',
+        time: at == null ? '' : formatListTime(at),
+        avatarColor: const Color(0xFF7B3FE4),
+        lastAt: at,
+      );
+    }
     final group = r['type'] == 'group';
     final other = r['other_user_id'] as String?;
     final convId = r['conversation_id'] as String;
@@ -664,11 +793,19 @@ class ChatRepo extends ChangeNotifier {
         .select('id')
         .single();
     final id = conv['id'] as String;
-    await _sb.from('conversation_participants').insert([
-      {'conversation_id': id, 'user_id': uid, 'role': 'admin'},
-      for (final m in memberIds)
-        {'conversation_id': id, 'user_id': m, 'role': 'member'},
-    ]);
+    try {
+      await _sb.from('conversation_participants').insert([
+        {'conversation_id': id, 'user_id': uid, 'role': 'admin'},
+        for (final m in memberIds)
+          {'conversation_id': id, 'user_id': m, 'role': 'member'},
+      ]);
+    } catch (e) {
+      // Never leave a group with no members: roll the conversation back.
+      try {
+        await _sb.from('conversations').delete().eq('id', id);
+      } catch (_) {}
+      rethrow;
+    }
     await refresh();
     return id;
   }

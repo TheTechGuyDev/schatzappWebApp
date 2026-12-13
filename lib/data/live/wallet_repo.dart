@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../demo_data.dart';
+import 'sync_hub.dart';
 
 /// The signed-in user's wallet, read-only, from the same tables as the phone
 /// (wallets, wallet_transactions) and the same fx-rate function. Every money
@@ -59,11 +60,24 @@ class WalletRepo extends ChangeNotifier {
           ),
           callback: (_) => _schedule(),
         )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'wallet_notifications',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: me,
+          ),
+          callback: (_) => _schedule(),
+        )
         .subscribe();
+    SyncHub.instance.register(refresh);
   }
 
   Future<void> stop() async {
     _startedFor = null;
+    SyncHub.instance.unregister(refresh);
     _debounce?.cancel();
     await _channel?.unsubscribe();
     _channel = null;

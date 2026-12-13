@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../data/live/ai_companion_repo.dart';
+import '../../data/live/sync_hub.dart';
 import '../../platform/web_files.dart';
 import '../../theme/app_theme.dart';
 
@@ -36,6 +37,7 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
   PickedFile? _pendingImage;
   RealtimeChannel? _msgCh;
   RealtimeChannel? _rowCh;
+  RealtimeChannel? _planCh;
   Timer? _planTimer;
 
   @override
@@ -44,16 +46,51 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
     _boot();
     // Re-check the plan every 30s and on tab focus.
     _planTimer = Timer.periodic(const Duration(seconds: 30), (_) => _recheckPlan());
+    SyncHub.instance.register(_resync);
     final uid = _repo.uid;
     if (uid != null) {
       _rowCh = _repo.companionChannel(uid, onChange: _reloadCompanion);
+      // Plan renew/expire on the phone updates the composer live.
+      _planCh = Supabase.instance.client
+          .channel('web-ai-plan-$uid')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'user_subscriptions',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'user_id',
+              value: uid,
+            ),
+            callback: (_) => _recheckPlan(),
+          )
+          .subscribe();
     }
+  }
+
+  Future<void> _resync() async {
+    await _recheckPlan();
+    final c = _c;
+    if (c == null) return;
+    final msgs = await _repo.messages(c.id);
+    if (!mounted) return;
+    setState(() {
+      for (final m in msgs) {
+        if (!_ids.contains(m.id)) {
+          _ids.add(m.id);
+          _messages.add(m);
+        }
+      }
+      _messages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+    });
   }
 
   @override
   void dispose() {
+    SyncHub.instance.unregister(_resync);
     _msgCh?.unsubscribe();
     _rowCh?.unsubscribe();
+    _planCh?.unsubscribe();
     _planTimer?.cancel();
     _input.dispose();
     _scroll.dispose();

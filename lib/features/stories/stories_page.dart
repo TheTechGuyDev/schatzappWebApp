@@ -2,6 +2,8 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../data/live/sync_hub.dart';
+
 import '../../auth/web_auth.dart';
 import '../../data/demo_data.dart';
 import '../../data/live/chat_repo.dart';
@@ -81,12 +83,52 @@ class _StoriesPageState extends State<StoriesPage>
             table: 'statuses',
             callback: (_) => _syncRefresh(),
           )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.update,
+            schema: 'public',
+            table: 'statuses',
+            callback: (_) => _syncRefresh(),
+          )
+          // Seen count and reactions.
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'status_views',
+            callback: (_) => _syncRefresh(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'status_reactions',
+            callback: (_) => _syncRefresh(),
+          )
+          // Privacy changes made on the phone.
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'story_settings',
+            callback: (_) => _syncRefresh(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'story_custom_viewers',
+            callback: (_) => _syncRefresh(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'status_hidden_from',
+            callback: (_) => _syncRefresh(),
+          )
           .subscribe();
+      SyncHub.instance.register(_syncRefresh);
     }
   }
 
   @override
   void dispose() {
+    SyncHub.instance.unregister(_syncRefresh);
     _statusCh?.unsubscribe();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

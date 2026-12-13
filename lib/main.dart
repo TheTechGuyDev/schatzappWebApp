@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'auth/web_auth.dart';
 import 'config.dart';
+import 'data/live/sync_hub.dart';
 import 'router.dart';
 import 'theme/app_theme.dart';
 import 'widgets/resizable_width.dart';
@@ -16,6 +17,7 @@ Future<void> main() async {
     headers: {'X-Client-Info': 'schatzapp-web'},
   );
   await WebAuth.instance.init();
+  SyncHub.instance.start();
   await PanelWidth.load();
   // Local UI checks only (never set on the published build).
   if (const bool.fromEnvironment('UI_PREVIEW')) WebAuth.instance.enterDemo();

@@ -1,5 +1,8 @@
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../data/live/sync_hub.dart';
 
 import '../../auth/web_auth.dart';
 import '../../data/demo_data.dart';
@@ -33,6 +36,7 @@ class _CallsPageState extends State<CallsPage> {
   bool _loading = true;
   String? _error;
   CallPhase _lastPhase = CallPhase.idle;
+  RealtimeChannel? _callsCh;
 
   List<DemoCall> get _source => _live ? _log : demoCalls;
 
@@ -42,11 +46,30 @@ class _CallsPageState extends State<CallsPage> {
     if (_live) {
       _load();
       CallService.instance.addListener(_onCallChange);
+      // Call history updates live when a call is made or answered on the phone.
+      _callsCh = Supabase.instance.client
+          .channel('web-calls-log')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'calls',
+            callback: (_) => _load(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'call_participants',
+            callback: (_) => _load(),
+          )
+          .subscribe();
+      SyncHub.instance.register(_load);
     }
   }
 
   @override
   void dispose() {
+    SyncHub.instance.unregister(_load);
+    _callsCh?.unsubscribe();
     CallService.instance.removeListener(_onCallChange);
     super.dispose();
   }

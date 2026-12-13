@@ -93,6 +93,18 @@ class ConversationFeed extends ChangeNotifier {
             _emit();
           },
         )
+        // Group info (name, photo, description) changed on the phone.
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'conversations',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'id',
+            value: conversationId,
+          ),
+          callback: (_) => _emit(),
+        )
         .subscribe();
 
     _typingChannel = _sb
