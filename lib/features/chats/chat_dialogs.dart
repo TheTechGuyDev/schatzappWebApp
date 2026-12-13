@@ -139,11 +139,15 @@ class ContactPickerDialog extends StatefulWidget {
     this.actionLabel = 'Add',
     this.exclude = const {},
     this.load,
+    this.onMySpace,
   });
 
   final String title;
   final bool multiSelect;
   final String actionLabel;
+
+  /// When set, a "My Space" row is shown at the top (new chat only).
+  final VoidCallback? onMySpace;
 
   /// Contact keys (user ids when live) to leave out.
   final Set<String> exclude;
@@ -205,6 +209,43 @@ class _ContactPickerDialogState extends State<ContactPickerDialog> {
               ),
             ),
           ),
+          if (widget.onMySpace != null && _q.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 2),
+              child: ListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                leading: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFFEEE3FA),
+                    shape: BoxShape.circle,
+                  ),
+                  padding: const EdgeInsets.all(8),
+                  child: Image.asset(
+                    'assets/images/my_space.png',
+                    fit: BoxFit.contain,
+                  ),
+                ),
+                title: const Text(
+                  'My Space',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: AppColors.heading,
+                  ),
+                ),
+                subtitle: const Text(
+                  'Notes, photos and voice notes for yourself',
+                  style: TextStyle(color: AppColors.meta, fontSize: 12.5),
+                ),
+                onTap: () {
+                  Navigator.of(context).pop();
+                  widget.onMySpace!();
+                },
+              ),
+            ),
           const Padding(
             padding: EdgeInsets.fromLTRB(24, 8, 24, 4),
             child: Align(

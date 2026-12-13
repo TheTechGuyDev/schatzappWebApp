@@ -1822,7 +1822,8 @@ class _AddStoryDialogState extends State<_AddStoryDialog> {
       onPressed: enabled && !_busy ? _post : null,
       style: FilledButton.styleFrom(
         backgroundColor: AppColors.accent,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        foregroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
       ),
       child: _busy
           ? const SizedBox(
@@ -1835,7 +1836,11 @@ class _AddStoryDialogState extends State<_AddStoryDialog> {
             )
           : const Text(
               'Post',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
             ),
     ),
   );

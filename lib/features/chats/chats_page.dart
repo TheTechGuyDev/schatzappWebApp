@@ -633,6 +633,22 @@ class _ChatsPageState extends State<ChatsPage> {
     }, 'Could not start the chat. Try again.');
   }
 
+  Future<void> _openMySpaceFromPicker() async {
+    await _guard(() async {
+      final id = await _repo.mySpaceConversation();
+      await _repo.refresh();
+      if (!mounted || id == null) return;
+      DemoChat? target;
+      for (final c in _repo.chats) {
+        if (c.id == id) {
+          target = c;
+          break;
+        }
+      }
+      if (target != null) _open(target);
+    }, 'Could not open My Space. Try again.');
+  }
+
   Future<void> _newUser() async {
     final picked = await showDialog<List<DemoContact>>(
       context: context,
@@ -641,6 +657,7 @@ class _ChatsPageState extends State<ChatsPage> {
         load: _live
             ? (_privateMode ? _repo.contacts : _repo.normalContacts)
             : null,
+        onMySpace: (_live && !_privateMode) ? _openMySpaceFromPicker : null,
       ),
     );
     if (picked == null || picked.isEmpty || !mounted) return;
