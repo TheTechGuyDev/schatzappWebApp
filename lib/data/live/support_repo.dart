@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class Merchant {
@@ -32,6 +34,42 @@ class Merchant {
   );
 }
 
+/// One business support conversation as it appears in the chat list.
+class SupportThread {
+  SupportThread({
+    required this.merchantId,
+    required this.name,
+    required this.username,
+    required this.logoUrl,
+    required this.verified,
+    required this.lastBody,
+    required this.lastSender,
+    required this.lastAt,
+    required this.openStatus,
+  });
+  final String merchantId;
+  final String name;
+  final String username;
+  final String? logoUrl;
+  final bool verified;
+  final String? lastBody;
+  final String? lastSender;
+  final DateTime? lastAt;
+  final String? openStatus;
+
+  static SupportThread fromRow(Map<String, dynamic> r) => SupportThread(
+    merchantId: '${r['merchant_id']}',
+    name: '${r['name'] ?? ''}',
+    username: '${r['username'] ?? ''}',
+    logoUrl: r['logo_url'] as String?,
+    verified: r['verified'] == true,
+    lastBody: r['last_body'] as String?,
+    lastSender: r['last_sender'] as String?,
+    lastAt: DateTime.tryParse('${r['last_at'] ?? ''}')?.toLocal(),
+    openStatus: r['open_status'] as String?,
+  );
+}
+
 class SupportMessage {
   SupportMessage({
     required this.id,
@@ -40,6 +78,9 @@ class SupportMessage {
     required this.agentName,
     required this.body,
     required this.createdAt,
+    this.filePath,
+    this.fileName,
+    this.fileMime,
   });
   final String id;
   final String caseId;
@@ -47,6 +88,12 @@ class SupportMessage {
   final String? agentName;
   final String body;
   final DateTime createdAt;
+  final String? filePath;
+  final String? fileName;
+  final String? fileMime;
+
+  bool get hasFile => (filePath ?? '').isNotEmpty;
+  bool get isImage => (fileMime ?? '').startsWith('image/');
 
   static SupportMessage fromRow(Map<String, dynamic> r) => SupportMessage(
     id: '${r['id']}',
@@ -56,6 +103,9 @@ class SupportMessage {
     body: '${r['body'] ?? ''}',
     createdAt:
         DateTime.tryParse('${r['created_at']}')?.toLocal() ?? DateTime.now(),
+    filePath: r['file_path'] as String?,
+    fileName: r['file_name'] as String?,
+    fileMime: r['file_mime'] as String?,
   );
 }
 
@@ -80,6 +130,8 @@ class SupportRepo {
   SupabaseClient get _sb => Supabase.instance.client;
   String? get uid => _sb.auth.currentUser?.id;
 
+  static const _filesBucket = 'support-files';
+
   Future<List<Merchant>> search(String q) async {
     try {
       final res = await _sb.rpc('sp_support_search', params: {'p_q': q});
@@ -98,6 +150,16 @@ class SupportRepo {
     }
   }
 
+  /// Support conversations for the chat list.
+  Future<List<SupportThread>> myThreads() async {
+    try {
+      final res = await _sb.rpc('sp_support_my_threads');
+      return [for (final r in (res as List)) SupportThread.fromRow(r)];
+    } catch (_) {
+      return const [];
+    }
+  }
+
   Future<Merchant?> merchant(String username) async {
     try {
       final res = await _sb.rpc('sp_support_merchant', params: {
@@ -111,16 +173,42 @@ class SupportRepo {
     }
   }
 
-  Future<List<SupportMessage>> messages(String merchantId) async {
+  /// When this thread was last hidden by the user, or null.
+  Future<DateTime?> hiddenAt(String merchantId) async {
+    try {
+      final res =
+          await _sb.rpc('sp_support_hidden_at', params: {'p_merchant': merchantId});
+      final v = res is List ? (res.isEmpty ? null : res.first) : res;
+      if (v == null) return null;
+      return DateTime.tryParse('$v')?.toLocal();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> hideThread(String merchantId) async {
+    try {
+      await _sb.rpc('sp_support_hide_thread', params: {'p_merchant': merchantId});
+    } catch (_) {}
+  }
+
+  Future<List<SupportMessage>> messages(String merchantId,
+      {DateTime? since}) async {
     final me = uid;
     if (me == null) return const [];
     try {
-      final rows = await _sb
+      var q = _sb
           .from('support_messages')
-          .select('id, case_id, sender, agent_name, body, created_at')
+          .select(
+            'id, case_id, sender, agent_name, body, created_at, '
+            'file_path, file_name, file_mime',
+          )
           .eq('merchant_id', merchantId)
-          .eq('customer_id', me)
-          .order('created_at');
+          .eq('customer_id', me);
+      if (since != null) {
+        q = q.gt('created_at', since.toUtc().toIso8601String());
+      }
+      final rows = await q.order('created_at', ascending: true);
       return [for (final r in rows as List) SupportMessage.fromRow(r)];
     } catch (_) {
       return const [];
@@ -136,7 +224,7 @@ class SupportRepo {
           .select('id, case_no, status, created_at')
           .eq('merchant_id', merchantId)
           .eq('customer_id', me)
-          .order('created_at');
+          .order('created_at', ascending: true);
       return [for (final r in rows as List) SupportCase.fromRow(r)];
     } catch (_) {
       return const [];
@@ -145,12 +233,12 @@ class SupportRepo {
 
   /// Sends a message. Returns {case_id, status, ai_should_reply} or an error.
   Future<({String? caseId, String? status, bool aiReply, String? error})> send(
-    String merchantUsername,
+    String merchantId,
     String body,
   ) async {
     try {
       final res = await _sb.rpc('sp_support_send', params: {
-        'p_merchant': merchantUsername,
+        'p_merchant': merchantId,
         'p_body': body,
       });
       final row = res is List ? (res.isEmpty ? null : res.first) : res;
@@ -170,6 +258,44 @@ class SupportRepo {
         aiReply: false,
         error: 'Could not send. Try again.',
       );
+    }
+  }
+
+  /// Uploads a file to the private support bucket, then records the message.
+  Future<String?> sendFile({
+    required String caseId,
+    required Uint8List bytes,
+    required String fileName,
+    required String mime,
+  }) async {
+    try {
+      final safe = fileName.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+      final path = '$caseId/${DateTime.now().millisecondsSinceEpoch}_$safe';
+      await _sb.storage.from(_filesBucket).uploadBinary(
+            path,
+            bytes,
+            fileOptions: FileOptions(contentType: mime, upsert: false),
+          );
+      await _sb.rpc('sp_support_send_file', params: {
+        'p_case': caseId,
+        'p_path': path,
+        'p_name': fileName,
+        'p_mime': mime,
+        'p_size': bytes.length,
+      });
+      return null;
+    } on PostgrestException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not send the file. Try again.';
+    }
+  }
+
+  Future<String?> signedFileUrl(String path) async {
+    try {
+      return await _sb.storage.from(_filesBucket).createSignedUrl(path, 600);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -207,6 +333,25 @@ class SupportRepo {
           event: PostgresChangeEvent.all,
           schema: 'public',
           table: 'support_cases',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'customer_id',
+            value: me ?? '',
+          ),
+          callback: (_) => onChange(),
+        )
+        .subscribe();
+  }
+
+  /// A lightweight channel for the chat list (support threads only).
+  RealtimeChannel threadsChannel({required void Function() onChange}) {
+    final me = uid;
+    return _sb
+        .channel('web-support-threads')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'support_messages',
           filter: PostgresChangeFilter(
             type: PostgresChangeFilterType.eq,
             column: 'customer_id',

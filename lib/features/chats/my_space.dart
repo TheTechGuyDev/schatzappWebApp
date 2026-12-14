@@ -188,7 +188,7 @@ class _MySpaceProfileState extends State<_MySpaceProfile> {
           .from('messages')
           .select('content, message_type, created_at')
           .eq('conversation_id', widget.conversationId)
-          .order('created_at');
+          .order('created_at', ascending: true);
       final b = StringBuffer('My Space\n\n');
       for (final r in rows as List) {
         final at = '${r['created_at'] ?? ''}';

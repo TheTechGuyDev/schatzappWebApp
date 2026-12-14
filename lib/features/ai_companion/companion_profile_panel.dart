@@ -1,3 +1,4 @@
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/live/ai_companion_repo.dart';
@@ -7,6 +8,10 @@ import 'companion_avatar.dart';
 import 'companion_theme.dart';
 
 const _purple = AppColors.primary;
+
+/// Purple text turns white in dark mode (icons and chips stay purple).
+Color _accentText(BuildContext c) =>
+    Theme.of(c).brightness == Brightness.dark ? Colors.white : _purple;
 
 /// Opens the companion profile as a right-side panel.
 Future<void> showCompanionProfile(
@@ -131,17 +136,68 @@ class _CompanionProfileState extends State<_CompanionProfile> {
     String? chatTheme,
     String? avatarPath,
     bool clearAvatar = false,
+    String? name,
+    int? nameChanges,
   }) => AiCompanion(
     id: _c.id,
     userId: _c.userId,
-    name: _c.name,
+    name: name ?? _c.name,
     kind: _c.kind,
     ageRange: _c.ageRange,
     region: _c.region,
     traits: _c.traits,
     chatTheme: chatTheme ?? _c.chatTheme,
     avatarPath: clearAvatar ? null : (avatarPath ?? _c.avatarPath),
+    nameChanges: nameChanges ?? _c.nameChanges,
   );
+
+  Future<void> _rename() async {
+    if (!_c.canRename) return;
+    final controller = TextEditingController(text: _c.name);
+    final newName = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Change name'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: controller,
+              autofocus: true,
+              maxLength: 24,
+              decoration: const InputDecoration(hintText: 'Companion name'),
+            ),
+            const Text(
+              'You can only change the name once.',
+              style: TextStyle(fontSize: 12, color: AppColors.meta),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (newName == null || newName.isEmpty || newName == _c.name) return;
+    setState(() => _busy = true);
+    final err = await _repo.renameCompanion(_c.id, newName);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (err != null) {
+      _toast(err);
+      return;
+    }
+    setState(() => _c = _rebuild(name: newName, nameChanges: 1));
+    _toast('Name changed');
+  }
 
   Future<void> _clearChat() async {
     final ok = await _confirm('Clear chat', 'Delete all messages with ${_c.name}?');
@@ -242,9 +298,26 @@ class _CompanionProfileState extends State<_CompanionProfile> {
                       ),
                       const SizedBox(width: 6),
                       _aiTag(),
+                      if (c.canRename) ...[
+                        const SizedBox(width: 2),
+                        IconButton(
+                          onPressed: _rename,
+                          visualDensity: VisualDensity.compact,
+                          tooltip: 'Change name',
+                          icon: const Icon(Icons.edit_outlined,
+                              size: 18, color: _purple),
+                        ),
+                      ],
                     ],
                   ),
                 ),
+                if (c.canRename)
+                  const Center(
+                    child: Text(
+                      'You can only change the name once.',
+                      style: TextStyle(fontSize: 12, color: AppColors.meta),
+                    ),
+                  ),
                 const SizedBox(height: 4),
                 Center(
                   child: Text(
@@ -303,7 +376,7 @@ class _CompanionProfileState extends State<_CompanionProfile> {
                 const SizedBox(height: 22),
                 OutlinedButton.icon(
                   onPressed: _clearChat,
-                  icon: const Icon(Icons.cleaning_services_outlined, size: 18),
+                  icon: const FaIcon(FontAwesomeIcons.broom, size: 16),
                   label: const Text('Clear chat'),
                 ),
                 const SizedBox(height: 10),
@@ -383,12 +456,12 @@ class _CompanionProfileState extends State<_CompanionProfile> {
       color: _purple.withValues(alpha: 0.12),
       borderRadius: BorderRadius.circular(5),
     ),
-    child: const Text(
+    child: Text(
       'AI',
       style: TextStyle(
         fontSize: 10,
         fontWeight: FontWeight.w700,
-        color: _purple,
+        color: _accentText(context),
       ),
     ),
   );

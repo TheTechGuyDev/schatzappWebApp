@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../demo_data.dart';
 import 'ai_companion_repo.dart';
+import 'support_repo.dart';
 import 'sync_hub.dart';
 
 /// Live chat data from the same Supabase tables as the mobile app, kept in
@@ -21,6 +22,10 @@ class ChatRepo extends ChangeNotifier {
   String? error;
   List<DemoChat> chats = [];
   List<DemoChat> lockedChats = [];
+
+  /// Business support conversations shown in the chat list, keyed by the
+  /// chat id (`support:` followed by the merchant id).
+  final Map<String, SupportThread> supportThreads = {};
 
   /// Signed-in user's profile (for the left menu and Profile tab).
   Map<String, dynamic>? me;
@@ -108,6 +113,18 @@ class ChatRepo extends ChangeNotifier {
           table: 'reaction_alerts',
           callback: (_) => _schedule(),
         )
+        // Business support threads (new message / case update).
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'support_messages',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'customer_id',
+            value: uid!,
+          ),
+          callback: (_) => _schedule(),
+        )
         // My own profile name/photo/about.
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
@@ -180,6 +197,9 @@ class ChatRepo extends ChangeNotifier {
       // sorts with the normal chats (below pinned) by its last message.
       await _appendCompanionRow(rows);
 
+      // Business support conversations, one row each, same sort.
+      await _appendSupportRows(rows);
+
       // Pinned chats stay in pin order (newest pin on top, like WhatsApp);
       // a new message never moves them. Others follow by latest message.
       final pinnedAt = <String, DateTime>{};
@@ -208,6 +228,12 @@ class ChatRepo extends ChangeNotifier {
         }
         return lastOf(b).compareTo(lastOf(a));
       });
+
+      // A pinned AI Companion sits at the very top of the list.
+      final ci = rows.indexWhere(
+        (r) => r['type'] == 'ai_companion' && r['is_pinned'] == true,
+      );
+      if (ci > 0) rows.insert(0, rows.removeAt(ci));
 
       final otherIds = rows
           .where((r) => r['type'] != 'group')
@@ -323,6 +349,17 @@ class ChatRepo extends ChangeNotifier {
     try {
       final comp = await AiCompanionRepo.instance.companion();
       if (comp == null) return;
+      bool pinned = false;
+      bool archived = false;
+      try {
+        final f = await _sb
+            .from('ai_companions')
+            .select('pinned_at, archived')
+            .eq('id', comp.id)
+            .maybeSingle();
+        pinned = f?['pinned_at'] != null;
+        archived = f?['archived'] == true;
+      } catch (_) {}
       final last = await _sb
           .from('ai_companion_messages')
           .select('content, image_path, role, created_at')
@@ -343,13 +380,54 @@ class ChatRepo extends ChangeNotifier {
       rows.add({
         'conversation_id': 'ai-companion:${comp.id}',
         'type': 'ai_companion',
-        'is_pinned': false,
+        'is_pinned': pinned,
+        '_archived': archived,
         'last_message_at': last?['created_at'],
         '_companion_name': comp.name,
         '_companion_kind': comp.kind,
         '_companion_preview': preview,
       });
     } catch (_) {}
+  }
+
+  /// Adds each business support conversation as one chat-list row.
+  Future<void> _appendSupportRows(List<Map<String, dynamic>> rows) async {
+    try {
+      final threads = await SupportRepo.instance.myThreads();
+      supportThreads.clear();
+      for (final t in threads) {
+        final chatId = 'support:${t.merchantId}';
+        supportThreads[chatId] = t;
+        rows.add({
+          'conversation_id': chatId,
+          'type': 'support',
+          'is_pinned': false,
+          'last_message_at': t.lastAt?.toIso8601String(),
+        });
+      }
+    } catch (_) {}
+  }
+
+  /// Pin/unpin or archive/unarchive the AI Companion (null leaves unchanged).
+  Future<String?> setCompanionFlags({bool? pinned, bool? archived}) async {
+    try {
+      await _sb.rpc('ai_companion_set_flags', params: {
+        'p_pinned': pinned,
+        'p_archived': archived,
+      });
+      await refresh();
+      return null;
+    } catch (_) {
+      return 'Could not update. Try again.';
+    }
+  }
+
+  /// Removes a support conversation from the list (sp_support_hide_thread).
+  Future<void> hideSupportThread(String chatId) async {
+    final t = supportThreads[chatId];
+    if (t == null) return;
+    await SupportRepo.instance.hideThread(t.merchantId);
+    await refresh();
   }
 
   DemoChat _toChat(
@@ -370,6 +448,24 @@ class ChatRepo extends ChangeNotifier {
         preview: '${r['_companion_preview'] ?? ''}',
         time: at == null ? '' : formatListTime(at),
         avatarColor: const Color(0xFF7B3FE4),
+        isPinned: r['is_pinned'] == true,
+        isArchived: r['_archived'] == true,
+        lastAt: at,
+      );
+    }
+    if (r['type'] == 'support') {
+      final chatId = r['conversation_id'] as String;
+      final t = supportThreads[chatId];
+      final at = t?.lastAt;
+      final body = (t?.lastBody ?? '').trim();
+      final mine = t?.lastSender == 'customer';
+      return DemoChat(
+        id: chatId,
+        name: t?.name ?? 'Support',
+        username: t?.username ?? '',
+        avatarUrl: t?.logoUrl,
+        preview: body.isEmpty ? '' : (mine ? 'You: $body' : body),
+        time: at == null ? '' : formatListTime(at),
         lastAt: at,
       );
     }

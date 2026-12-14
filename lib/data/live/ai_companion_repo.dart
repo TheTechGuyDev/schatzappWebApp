@@ -14,6 +14,7 @@ class AiCompanion {
     required this.traits,
     required this.chatTheme,
     required this.avatarPath,
+    this.nameChanges = 0,
   });
 
   final String id;
@@ -25,6 +26,10 @@ class AiCompanion {
   final List<String> traits;
   final String chatTheme; // theme1..theme5 (default theme5)
   final String? avatarPath;
+
+  /// How many times the name has been changed (the name can change once).
+  final int nameChanges;
+  bool get canRename => nameChanges == 0;
 
   bool get isPartner => kind == 'boyfriend' || kind == 'girlfriend';
   bool get isBestFriend => kind == 'male_friend' || kind == 'female_friend';
@@ -53,6 +58,7 @@ class AiCompanion {
         ? r['chat_theme'] as String
         : 'theme5',
     avatarPath: r['avatar_path'] as String?,
+    nameChanges: (r['name_changes'] as num?)?.toInt() ?? 0,
   );
 }
 
@@ -162,6 +168,29 @@ class AiCompanionRepo {
       return e.message;
     } catch (_) {
       return 'Could not save. Try again.';
+    }
+  }
+
+  /// Renames the companion. The name can be changed only once, so this also
+  /// marks name_changes as used.
+  Future<String?> renameCompanion(String id, String name) async {
+    final me = uid;
+    if (me == null) return 'Please sign in again.';
+    try {
+      await _sb
+          .from('ai_companions')
+          .update({'name': name, 'name_changes': 1})
+          .eq('id', id)
+          .eq('user_id', me);
+      return null;
+    } on PostgrestException catch (e) {
+      final code = e.code ?? '';
+      if (code.startsWith('42') || e.message.toLowerCase().contains('policy')) {
+        return 'Renew your AI Companion plan to make changes.';
+      }
+      return e.message;
+    } catch (_) {
+      return 'Could not rename. Try again.';
     }
   }
 

@@ -3,11 +3,17 @@ import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:web/web.dart' as web;
 
 import '../../data/live/support_repo.dart';
+import '../../platform/web_files.dart';
 import '../../theme/app_theme.dart';
 
 const _purple = AppColors.primary;
+
+/// Purple text turns white in dark mode (icons and buttons stay purple).
+Color accentText(BuildContext c) =>
+    Theme.of(c).brightness == Brightness.dark ? Colors.white : _purple;
 
 /// Business support: search a business and chat with its support.
 class BusinessSupportPage extends StatefulWidget {
@@ -153,6 +159,7 @@ class _BusinessSupportPageState extends State<BusinessSupportPage> {
     subtitle: Text('@${m.username}'),
     trailing: TextButton(
       onPressed: () => setState(() => _openUsername = m.username),
+      style: TextButton.styleFrom(foregroundColor: accentText(context)),
       child: const Text('Contact Support'),
     ),
     onTap: () => setState(() => _openUsername = m.username),
@@ -208,7 +215,9 @@ class _SupportChatViewState extends State<SupportChatView> {
 
   bool _loading = true;
   bool _typing = false;
+  bool _uploading = false;
   Merchant? _m;
+  DateTime? _hiddenAt;
   List<SupportMessage> _messages = const [];
   List<SupportCase> _cases = const [];
   RealtimeChannel? _ch;
@@ -238,6 +247,8 @@ class _SupportChatViewState extends State<SupportChatView> {
       });
       return;
     }
+    _hiddenAt = await _repo.hiddenAt(m.id);
+    if (!mounted) return;
     setState(() => _m = m);
     await _reload();
     if (!mounted) return;
@@ -249,7 +260,7 @@ class _SupportChatViewState extends State<SupportChatView> {
   Future<void> _reload() async {
     final m = _m;
     if (m == null) return;
-    final msgs = await _repo.messages(m.id);
+    final msgs = await _repo.messages(m.id, since: _hiddenAt);
     final cases = await _repo.cases(m.id);
     if (!mounted) return;
     setState(() {
@@ -293,7 +304,7 @@ class _SupportChatViewState extends State<SupportChatView> {
     final m = _m;
     if (m == null || body.trim().isEmpty) return;
     _input.clear();
-    final res = await _repo.send(m.username, body.trim());
+    final res = await _repo.send(m.id, body.trim());
     if (!mounted) return;
     if (res.error != null) {
       _toast(res.error!);
@@ -309,6 +320,43 @@ class _SupportChatViewState extends State<SupportChatView> {
       setState(() => _typing = false);
       await _reload();
     }
+  }
+
+  Future<void> _attach() async {
+    final c = _openCase;
+    if (c == null || _uploading) return;
+    final picked = await pickFiles(accept: 'image/*,application/pdf,.doc,.docx');
+    if (picked.isEmpty) return;
+    final f = picked.first;
+    if (f.bytes.length > 10 * 1024 * 1024) {
+      _toast('File is larger than 10 MB.');
+      return;
+    }
+    setState(() => _uploading = true);
+    final err = await _repo.sendFile(
+      caseId: c.id,
+      bytes: f.bytes,
+      fileName: f.name,
+      mime: f.mime,
+    );
+    if (!mounted) return;
+    setState(() => _uploading = false);
+    if (err != null) {
+      _toast(err);
+      return;
+    }
+    await _reload();
+  }
+
+  Future<void> _openFile(SupportMessage msg) async {
+    final path = msg.filePath;
+    if (path == null) return;
+    final url = await _repo.signedFileUrl(path);
+    if (url == null) {
+      if (mounted) _toast('Could not open the file.');
+      return;
+    }
+    web.window.open(url, '_blank');
   }
 
   Future<void> _talkToPerson() async {
@@ -338,7 +386,10 @@ class _SupportChatViewState extends State<SupportChatView> {
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: OutlinedButton.icon(
                 onPressed: _talkToPerson,
-                icon: const Icon(Icons.support_agent, size: 18),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: accentText(context),
+                ),
+                icon: const Icon(Icons.support_agent, size: 18, color: _purple),
                 label: const Text('Talk to a person'),
               ),
             ),
@@ -389,7 +440,7 @@ class _SupportChatViewState extends State<SupportChatView> {
                 _typing ? 'typing…' : _statusLine(),
                 style: TextStyle(
                   fontSize: 12.5,
-                  color: _typing ? _purple : AppColors.meta,
+                  color: _typing ? accentText(context) : AppColors.meta,
                 ),
               ),
             ],
@@ -466,6 +517,9 @@ class _SupportChatViewState extends State<SupportChatView> {
             ])
               OutlinedButton(
                 onPressed: () => _send(t),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: accentText(context),
+                ),
                 child: Text(t),
               ),
           ],
@@ -543,18 +597,54 @@ class _SupportChatViewState extends State<SupportChatView> {
                 padding: const EdgeInsets.only(bottom: 3),
                 child: Text(
                   label,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
-                    color: _purple,
+                    color: mine ? Colors.white : accentText(context),
                   ),
                 ),
               ),
-            SelectableText(
-              msg.body,
-              style: TextStyle(
-                fontSize: 14,
-                color: mine ? Colors.white : AppColors.body,
+            if (msg.hasFile) _fileRow(msg, mine),
+            if (msg.body.isNotEmpty)
+              SelectableText(
+                msg.body,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: mine ? Colors.white : AppColors.body,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _fileRow(SupportMessage msg, bool mine) {
+    final fg = mine ? Colors.white : AppColors.body;
+    return InkWell(
+      onTap: () => _openFile(msg),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: msg.body.isNotEmpty ? 6 : 0),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              msg.isImage ? Icons.image_outlined : Icons.insert_drive_file_outlined,
+              size: 18,
+              color: fg,
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                msg.fileName ?? 'Attachment',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14,
+                  color: fg,
+                  decoration: TextDecoration.underline,
+                  decorationColor: fg,
+                ),
               ),
             ),
           ],
@@ -579,12 +669,26 @@ class _SupportChatViewState extends State<SupportChatView> {
     ),
   );
 
-  Widget _composer() => Container(
+  Widget _composer() {
+    final agentJoined = (_openCase?.status ?? '') == 'answering';
+    return Container(
     padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
     color: AppColors.panelBg,
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
+        if (agentJoined)
+          IconButton(
+            onPressed: _uploading ? null : _attach,
+            tooltip: 'Attach a file',
+            icon: _uploading
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.attach_file, color: _purple),
+          ),
         Expanded(
           child: TextField(
             controller: _input,
@@ -616,6 +720,7 @@ class _SupportChatViewState extends State<SupportChatView> {
       ],
     ),
   );
+  }
 }
 
 class _ErrorView extends StatelessWidget {

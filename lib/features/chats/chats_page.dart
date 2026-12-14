@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,7 +10,9 @@ import '../../data/demo_data.dart';
 import '../../data/live/call_service.dart';
 import '../../data/live/chat_repo.dart';
 import '../../data/live/conversation_feed.dart';
+import '../../data/live/support_repo.dart';
 import '../../platform/web_files.dart';
+import '../support/business_support.dart';
 import '../../shell/app_shell.dart';
 import '../../theme/app_theme.dart';
 import '../../widgets/avatar.dart';
@@ -44,6 +48,9 @@ class _ChatsPageState extends State<ChatsPage> {
   ChatFilter _filter = ChatFilter.all;
   String _query = '';
   String? _selectedId = WebAuth.instance.isLive ? null : 'kesta';
+  String? _supportUsername;
+  List<Merchant> _bizResults = const [];
+  Timer? _bizDebounce;
   final List<DemoChat> _demoChats = List.of(demoChats);
   final List<DemoChat> _demoPrivate = List.of(demoPrivateChats);
 
@@ -107,6 +114,7 @@ class _ChatsPageState extends State<ChatsPage> {
   @override
   void dispose() {
     BrowserContextMenu.enableContextMenu();
+    _bizDebounce?.cancel();
     _repo.removeListener(_onData);
     _feed?.removeListener(_onData);
     _feed?.dispose();
@@ -229,9 +237,94 @@ class _ChatsPageState extends State<ChatsPage> {
       _toast('Sign in with your phone to pin chats.');
       return;
     }
+    if (c.id.startsWith('ai-companion:')) {
+      final err = await _repo.setCompanionFlags(pinned: pin);
+      if (!mounted) return;
+      _toast(err ?? (pin ? 'Chat pinned' : 'Chat unpinned'));
+      return;
+    }
     final err = await _repo.setPinned(c.id, pin);
     if (!mounted) return;
     _toast(err ?? (pin ? 'Chat pinned' : 'Chat unpinned'));
+  }
+
+  /// Archive or unarchive the AI Companion chat.
+  Future<void> _archiveCompanion(DemoChat c, bool archived) async {
+    final err = await _repo.setCompanionFlags(archived: archived);
+    if (!mounted) return;
+    _toast(err ?? (archived ? 'Chat archived' : 'Chat unarchived'));
+  }
+
+  /// Removes a business support conversation from the list.
+  Future<void> _deleteSupport(DemoChat c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => DialogShell(
+        title: 'Delete chat?',
+        width: 420,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'The chat is removed from your list. If you message this '
+                'business again, a new chat starts.',
+                style: TextStyle(fontSize: 14.5, color: AppColors.body),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                height: 46,
+                child: FilledButton(
+                  onPressed: () => Navigator.of(ctx).pop(true),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.missed,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: const Text('Delete chat'),
+                ),
+              ),
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text(
+                  'Cancel',
+                  style: TextStyle(color: AppColors.body),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    if (_selectedId == c.id) {
+      setState(() => _selectedId = null);
+    }
+    await _guard(() => _repo.hideSupportThread(c.id), 'Could not delete. Try again.');
+  }
+
+  void _onSearch(String q) {
+    setState(() => _query = q);
+    _bizDebounce?.cancel();
+    if (!_live || q.trim().length < 2) {
+      if (_bizResults.isNotEmpty) setState(() => _bizResults = const []);
+      return;
+    }
+    _bizDebounce = Timer(const Duration(milliseconds: 350), () async {
+      final r = await SupportRepo.instance.search(q.trim());
+      if (mounted) setState(() => _bizResults = r);
+    });
+  }
+
+  void _openBusiness(Merchant m) {
+    setState(() {
+      _selectedId = 'support:${m.id}';
+      _supportUsername = m.username;
+      _infoOpen = false;
+    });
   }
 
   void _open(DemoChat c) {
@@ -239,6 +332,15 @@ class _ChatsPageState extends State<ChatsPage> {
     if (c.id.startsWith('ai-companion:')) {
       setState(() => _selectedId = c.id);
       context.go('/ai-companion');
+      return;
+    }
+    // A business support conversation opens in the main chat area.
+    if (c.id.startsWith('support:')) {
+      setState(() {
+        _selectedId = c.id;
+        _supportUsername = c.username;
+        _infoOpen = false;
+      });
       return;
     }
     // My Space asks for the App Password first (when one is set and it has
@@ -854,10 +956,14 @@ class _ChatsPageState extends State<ChatsPage> {
       privateMode: _privateMode,
       privateCount: _privateChats.length,
       query: _query,
+      businesses: _bizResults,
+      onOpenBusiness: _openBusiness,
       onFilter: (f) => setState(() => _filter = f),
-      onSearch: (q) => setState(() => _query = q),
+      onSearch: _onSearch,
       onOpen: _open,
       onPin: _pinChat,
+      onArchive: _archiveCompanion,
+      onDelete: _deleteSupport,
       onOpenPrivate: _openPrivate,
       onClosePrivate: _closePrivate,
       onNewUser: _newUser,
@@ -867,7 +973,16 @@ class _ChatsPageState extends State<ChatsPage> {
       onRetry: _repo.refresh,
     );
     final chat = _selected;
-    final conversation = chat == null
+    final isSupport = _selectedId?.startsWith('support:') ?? false;
+    final conversation = isSupport
+        ? SupportChatView(
+            key: ValueKey(_selectedId),
+            username: _supportUsername ?? chat?.username ?? '',
+            onBack: size == ScreenSize.phone
+                ? () => setState(() => _selectedId = null)
+                : null,
+          )
+        : chat == null
         ? const _EmptyConversation()
         : _ConversationPane(
             key: ValueKey(chat.id),
@@ -911,10 +1026,10 @@ class _ChatsPageState extends State<ChatsPage> {
                 ? () => setState(() => _selectedId = null)
                 : null,
           );
-    final guarded = chat == null
+    final guarded = (chat == null || isSupport)
         ? conversation
         : PrivacyGuard(enabled: _isRestricted(chat), child: conversation);
-    final rawInfo = (chat != null && _infoOpen)
+    final rawInfo = (chat != null && _infoOpen && !isSupport)
         ? ContactInfoPanel(
             key: ValueKey('info-${chat.id}-$_infoVersion'),
             chat: chat,
@@ -1008,10 +1123,14 @@ class _ChatListPanel extends StatelessWidget {
     required this.privateMode,
     required this.privateCount,
     required this.query,
+    required this.businesses,
+    required this.onOpenBusiness,
     required this.onFilter,
     required this.onSearch,
     required this.onOpen,
     required this.onPin,
+    required this.onArchive,
+    required this.onDelete,
     required this.onOpenPrivate,
     required this.onClosePrivate,
     required this.onNewUser,
@@ -1032,10 +1151,14 @@ class _ChatListPanel extends StatelessWidget {
   final bool privateMode;
   final int privateCount;
   final String query;
+  final List<Merchant> businesses;
+  final ValueChanged<Merchant> onOpenBusiness;
   final ValueChanged<ChatFilter> onFilter;
   final ValueChanged<String> onSearch;
   final ValueChanged<DemoChat> onOpen;
   final void Function(DemoChat chat, bool pin) onPin;
+  final void Function(DemoChat chat, bool archived) onArchive;
+  final ValueChanged<DemoChat> onDelete;
   final VoidCallback onOpenPrivate;
   final VoidCallback onClosePrivate;
   final VoidCallback onNewUser;
@@ -1148,25 +1271,54 @@ class _ChatListPanel extends StatelessWidget {
                       ],
                     ),
                   )
-                : chats.isEmpty
-                ? Center(
-                    child: Text(
-                      privateMode
-                          ? 'No private chats yet'
-                          : 'No chats here yet',
-                      style: const TextStyle(color: AppColors.meta),
-                    ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
-                    itemCount: chats.length,
-                    itemBuilder: (_, i) => _ChatTile(
-                      chat: chats[i],
-                      unread: unreadOf(chats[i]),
-                      selected: chats[i].id == selectedId,
-                      onTap: () => onOpen(chats[i]),
-                      onPin: (pin) => onPin(chats[i], pin),
-                    ),
+                : Builder(
+                    builder: (context) {
+                      final showBiz =
+                          query.trim().length >= 2 && businesses.isNotEmpty;
+                      if (chats.isEmpty && !showBiz) {
+                        return Center(
+                          child: Text(
+                            privateMode
+                                ? 'No private chats yet'
+                                : 'No chats here yet',
+                            style: const TextStyle(color: AppColors.meta),
+                          ),
+                        );
+                      }
+                      return ListView(
+                        padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
+                        children: [
+                          for (final c in chats)
+                            _ChatTile(
+                              chat: c,
+                              unread: unreadOf(c),
+                              selected: c.id == selectedId,
+                              onTap: () => onOpen(c),
+                              onPin: (pin) => onPin(c, pin),
+                              onArchive: (a) => onArchive(c, a),
+                              onDelete: () => onDelete(c),
+                            ),
+                          if (showBiz) ...[
+                            const Padding(
+                              padding: EdgeInsets.fromLTRB(12, 14, 12, 6),
+                              child: Text(
+                                'Businesses',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.meta,
+                                ),
+                              ),
+                            ),
+                            for (final m in businesses)
+                              _BusinessResultTile(
+                                merchant: m,
+                                onTap: () => onOpenBusiness(m),
+                              ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
           ),
         ],
@@ -1322,6 +1474,8 @@ class _ChatTile extends StatefulWidget {
     required this.selected,
     required this.onTap,
     required this.onPin,
+    this.onArchive,
+    this.onDelete,
   });
 
   final DemoChat chat;
@@ -1329,6 +1483,8 @@ class _ChatTile extends StatefulWidget {
   final bool selected;
   final VoidCallback onTap;
   final ValueChanged<bool> onPin;
+  final ValueChanged<bool>? onArchive;
+  final VoidCallback? onDelete;
 
   @override
   State<_ChatTile> createState() => _ChatTileState();
@@ -1337,12 +1493,47 @@ class _ChatTile extends StatefulWidget {
 class _ChatTileState extends State<_ChatTile> {
   bool _hover = false;
 
-  /// Chat menu (right-click, long-press or the hover arrow): Pin / Unpin.
+  /// Chat menu (right-click, long-press or the hover arrow). Support chats
+  /// offer Delete; the AI Companion adds Archive; others offer Pin only.
   Future<void> _menu(Offset globalPos) async {
     final overlay =
         Navigator.of(context).overlay!.context.findRenderObject() as RenderBox;
     final local = overlay.globalToLocal(globalPos);
-    final pinned = widget.chat.isPinned;
+    final chat = widget.chat;
+    final isSupport = chat.id.startsWith('support:');
+    final isCompanion = chat.id.startsWith('ai-companion:');
+    final pinned = chat.isPinned;
+    final archived = chat.isArchived;
+
+    PopupMenuItem<int> item(int v, IconData icon, String label) => PopupMenuItem(
+      value: v,
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: AppColors.heading),
+          const SizedBox(width: 12),
+          Text(label),
+        ],
+      ),
+    );
+
+    final items = <PopupMenuEntry<int>>[];
+    if (isSupport) {
+      items.add(item(3, Icons.delete_outline, 'Delete chat'));
+    } else {
+      items.add(item(
+        1,
+        pinned ? Icons.push_pin : Icons.push_pin_outlined,
+        pinned ? 'Unpin chat' : 'Pin chat',
+      ));
+      if (isCompanion) {
+        items.add(item(
+          2,
+          archived ? Icons.unarchive_outlined : Icons.archive_outlined,
+          archived ? 'Unarchive' : 'Archive',
+        ));
+      }
+    }
+
     final v = await showMenu<int>(
       context: context,
       color: Colors.white,
@@ -1352,24 +1543,11 @@ class _ChatTileState extends State<_ChatTile> {
         local & const Size(1, 1),
         Offset.zero & overlay.size,
       ),
-      items: [
-        PopupMenuItem(
-          value: 1,
-          child: Row(
-            children: [
-              Icon(
-                pinned ? Icons.push_pin : Icons.push_pin_outlined,
-                size: 20,
-                color: AppColors.heading,
-              ),
-              const SizedBox(width: 12),
-              Text(pinned ? 'Unpin chat' : 'Pin chat'),
-            ],
-          ),
-        ),
-      ],
+      items: items,
     );
     if (v == 1) widget.onPin(!pinned);
+    if (v == 2) widget.onArchive?.call(!archived);
+    if (v == 3) widget.onDelete?.call();
   }
 
   @override
@@ -1403,6 +1581,8 @@ class _ChatTileState extends State<_ChatTile> {
                   children: [
                     if (chat.id.startsWith('ai-companion:'))
                       aiCompanionAvatar(54, chat.name)
+                    else if (chat.id.startsWith('support:'))
+                      supportChatAvatar(54, chat.name, chat.avatarUrl)
                     else if (ChatRepo.instance.isMySpace(chat))
                       mySpaceAvatar(54)
                     else
@@ -1435,7 +1615,23 @@ class _ChatTileState extends State<_ChatTile> {
                               ),
                               if (chat.id.startsWith('ai-companion:')) ...[
                                 const SizedBox(width: 6),
-                                _aiPill(),
+                                _aiPill(context),
+                              ],
+                              if (chat.id.startsWith('support:')) ...[
+                                if (ChatRepo
+                                        .instance
+                                        .supportThreads[chat.id]
+                                        ?.verified ==
+                                    true) ...[
+                                  const SizedBox(width: 4),
+                                  const Icon(
+                                    Icons.verified,
+                                    size: 15,
+                                    color: AppColors.primary,
+                                  ),
+                                ],
+                                const SizedBox(width: 6),
+                                _supportPill(context),
                               ],
                             ],
                           ),
@@ -2335,18 +2531,130 @@ Widget aiCompanionAvatar(double size, String name) {
   );
 }
 
-Widget _aiPill() => Container(
+/// Purple text turns white in dark mode (icons and chips stay purple).
+Color _accentText(BuildContext c) =>
+    Theme.of(c).brightness == Brightness.dark ? Colors.white : AppColors.primary;
+
+Widget _pill(BuildContext context, String label) => Container(
   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
   decoration: BoxDecoration(
     color: AppColors.primary.withValues(alpha: 0.12),
     borderRadius: BorderRadius.circular(5),
   ),
-  child: const Text(
-    'AI',
+  child: Text(
+    label,
     style: TextStyle(
       fontSize: 10,
       fontWeight: FontWeight.w700,
-      color: AppColors.primary,
+      color: _accentText(context),
     ),
   ),
 );
+
+Widget _aiPill(BuildContext context) => _pill(context, 'AI');
+
+Widget _supportPill(BuildContext context) => _pill(context, 'Support');
+
+/// Business logo for a support chat row, or the first letter on purple.
+Widget supportChatAvatar(double size, String name, String? logoUrl) {
+  if ((logoUrl ?? '').isNotEmpty) {
+    return ClipOval(
+      child: Image.network(
+        logoUrl!,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => _supportLetter(size, name),
+      ),
+    );
+  }
+  return _supportLetter(size, name);
+}
+
+Widget _supportLetter(double size, String name) => Container(
+  width: size,
+  height: size,
+  decoration: const BoxDecoration(
+    color: AppColors.primary,
+    shape: BoxShape.circle,
+  ),
+  alignment: Alignment.center,
+  child: Text(
+    name.isNotEmpty ? name[0].toUpperCase() : '?',
+    style: TextStyle(
+      color: Colors.white,
+      fontSize: size * 0.42,
+      fontWeight: FontWeight.w700,
+    ),
+  ),
+);
+
+/// A business search result row shown under the "Businesses" header.
+class _BusinessResultTile extends StatelessWidget {
+  const _BusinessResultTile({required this.merchant, required this.onTap});
+
+  final Merchant merchant;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          child: Row(
+            children: [
+              supportChatAvatar(48, merchant.name, merchant.logoUrl),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            merchant.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.heading,
+                            ),
+                          ),
+                        ),
+                        if (merchant.verified) ...[
+                          const SizedBox(width: 4),
+                          const Icon(
+                            Icons.verified,
+                            size: 15,
+                            color: AppColors.primary,
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '@${merchant.username} · Customer support',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        color: AppColors.meta,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
