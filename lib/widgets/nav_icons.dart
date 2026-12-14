@@ -8,7 +8,15 @@ import 'package:material_ui/material_ui.dart';
 /// - Wallets: FontAwesome wallet (solid, 0xf555)
 /// - Stories: FontAwesome hornbill (brands, 0xf592)
 /// - Profile: Icons.person_3_outlined
-enum NavIconKind { chats, calls, wallets, stories, profile, aiCompanion }
+enum NavIconKind {
+  chats,
+  calls,
+  wallets,
+  stories,
+  profile,
+  aiCompanion,
+  support,
+}
 
 class NavIcon extends StatelessWidget {
   const NavIcon(
@@ -55,6 +63,11 @@ class NavIcon extends StatelessWidget {
         Icons.auto_awesome,
         color: color,
         size: size * 0.9,
+      ),
+      NavIconKind.support => Icon(
+        Icons.support_agent_outlined,
+        color: color,
+        size: size,
       ),
     };
     return SizedBox.square(

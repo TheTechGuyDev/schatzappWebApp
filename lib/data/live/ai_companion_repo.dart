@@ -12,6 +12,8 @@ class AiCompanion {
     required this.ageRange,
     required this.region,
     required this.traits,
+    required this.chatTheme,
+    required this.avatarPath,
   });
 
   final String id;
@@ -21,8 +23,13 @@ class AiCompanion {
   final String ageRange;
   final String region;
   final List<String> traits;
+  final String chatTheme; // theme1..theme5 (default theme5)
+  final String? avatarPath;
 
   bool get isPartner => kind == 'boyfriend' || kind == 'girlfriend';
+  bool get isBestFriend => kind == 'male_friend' || kind == 'female_friend';
+  String get gender =>
+      (kind == 'boyfriend' || kind == 'male_friend') ? 'male' : 'female';
 
   String get typeLabel => switch (kind) {
     'boyfriend' => 'AI Boyfriend',
@@ -42,6 +49,10 @@ class AiCompanion {
     ageRange: '${r['age_range'] ?? ''}',
     region: '${r['region'] ?? ''}',
     traits: [for (final t in (r['traits'] as List? ?? const [])) '$t'],
+    chatTheme: (r['chat_theme'] as String?)?.isNotEmpty == true
+        ? r['chat_theme'] as String
+        : 'theme5',
+    avatarPath: r['avatar_path'] as String?,
   );
 }
 
@@ -88,6 +99,87 @@ class AiCompanionRepo {
   String? get uid => _sb.auth.currentUser?.id;
 
   final Map<String, String> _signed = {};
+  String? _myRegion;
+
+  /// The user's own region (for best-friend pair pictures), cached.
+  Future<String?> myRegion() async {
+    if (_myRegion != null) return _myRegion;
+    try {
+      final res = await _sb.rpc('my_plan_eligibility');
+      final data = res is Map ? res : (res is List && res.isNotEmpty ? res.first : null);
+      final r = data is Map ? data['region'] as String? : null;
+      if (r != null && r.isNotEmpty) _myRegion = r.toLowerCase();
+    } catch (_) {}
+    return _myRegion;
+  }
+
+  String _ageKey(String age) => age == '46+' ? '46plus' : age;
+
+  /// Ordered list of picture URLs to try for a companion (own picture first,
+  /// then the default avatars, pair picture before single for best friends).
+  Future<List<String>> avatarCandidates(AiCompanion c) async {
+    final out = <String>[];
+    if (c.avatarPath != null) {
+      final s = await signedUrl(c.avatarPath!);
+      if (s != null) out.add(s);
+    }
+    final bucket = _sb.storage.from('ai-companion-avatars');
+    final gender = c.gender;
+    final age = _ageKey(c.ageRange);
+    final region = c.region.toLowerCase();
+    if (c.isBestFriend) {
+      final mine = (await myRegion()) ?? region;
+      final pair = [mine, region]..sort();
+      out.add(bucket.getPublicUrl('pair/${gender}_${pair[0]}_${pair[1]}_$age.jpg'));
+    }
+    out.add(bucket.getPublicUrl('single/${gender}_${region}_$age.jpg'));
+    return out;
+  }
+
+  Future<String> uploadAvatar(Uint8List jpeg) async {
+    final path = '$uid/avatar_${DateTime.now().millisecondsSinceEpoch}.jpg';
+    await _sb.storage
+        .from('ai-companion')
+        .uploadBinary(
+          path,
+          jpeg,
+          fileOptions: const FileOptions(upsert: true, contentType: 'image/jpeg'),
+        );
+    return path;
+  }
+
+  /// Updates the companion row (needs an active plan). Returns an error
+  /// message, or null on success.
+  Future<String?> updateCompanion(String id, Map<String, dynamic> patch) async {
+    try {
+      await _sb.from('ai_companions').update(patch).eq('id', id);
+      return null;
+    } on PostgrestException catch (e) {
+      final code = e.code ?? '';
+      if (code.startsWith('42') || e.message.toLowerCase().contains('policy')) {
+        return 'Renew your AI Companion plan to make changes.';
+      }
+      return e.message;
+    } catch (_) {
+      return 'Could not save. Try again.';
+    }
+  }
+
+  Future<void> removeStoragePaths(List<String> paths) async {
+    if (paths.isEmpty) return;
+    try {
+      await _sb.storage.from('ai-companion').remove(paths);
+    } catch (_) {}
+  }
+
+  /// Deletes the companion (messages, images, own picture, then the row).
+  Future<void> deleteCompanion(AiCompanion c) async {
+    await clearChat(c.id);
+    if (c.avatarPath != null) await removeStoragePaths([c.avatarPath!]);
+    try {
+      await _sb.from('ai_companions').delete().eq('id', c.id);
+    } catch (_) {}
+  }
 
   Future<AiCompanion?> companion() async {
     final me = uid;
@@ -119,6 +211,23 @@ class AiCompanionRepo {
       return exp != null && exp.isAfter(DateTime.now());
     } catch (_) {
       return false;
+    }
+  }
+
+  /// When the AI Companion plan expires (for the "Active until …" line).
+  Future<DateTime?> planExpiry() async {
+    final me = uid;
+    if (me == null) return null;
+    try {
+      final row = await _sb
+          .from('user_subscriptions')
+          .select('expires_at')
+          .eq('user_id', me)
+          .eq('plan_id', 'ai_companion')
+          .maybeSingle();
+      return DateTime.tryParse('${row?['expires_at']}');
+    } catch (_) {
+      return null;
     }
   }
 

@@ -4,10 +4,15 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'dart:math';
+
 import '../../data/live/ai_companion_repo.dart';
 import '../../data/live/sync_hub.dart';
 import '../../platform/web_files.dart';
 import '../../theme/app_theme.dart';
+import 'companion_avatar.dart';
+import 'companion_profile_panel.dart';
+import 'companion_theme.dart';
 
 const _purple = AppColors.primary;
 
@@ -35,6 +40,8 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
   final Set<String> _ids = {};
 
   PickedFile? _pendingImage;
+  bool _awaitingReply = false;
+  final _rnd = Random();
   RealtimeChannel? _msgCh;
   RealtimeChannel? _rowCh;
   RealtimeChannel? _planCh;
@@ -153,6 +160,8 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
 
   void _onRealtimeInsert(AiMessage m) {
     if (_ids.contains(m.id)) return;
+    // Hold a realtime reply until the typing time is over (no double show).
+    if (m.role == 'assistant' && _awaitingReply) return;
     setState(() {
       _ids.add(m.id);
       _messages.add(m);
@@ -225,10 +234,7 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
     }
 
     _input.clear();
-    setState(() {
-      _pendingImage = null;
-      _typing = true;
-    });
+    setState(() => _pendingImage = null);
 
     AiMessage sent;
     try {
@@ -238,7 +244,6 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
         imagePath: imagePath,
       );
     } catch (_) {
-      setState(() => _typing = false);
       _toast('Could not send your message. Try again.');
       return;
     }
@@ -249,23 +254,48 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
       });
     }
     _scrollToBottom();
-    await _ask(sent.id);
+    await _replyFlow(sent.id);
   }
 
-  Future<void> _ask(String messageId) async {
+  /// Human-like reply: pre-pause, animated dots, then hold the dots for a time
+  /// based on the reply length before showing it.
+  Future<void> _replyFlow(String messageId) async {
+    _awaitingReply = true;
+    await Future.delayed(Duration(milliseconds: 700 + _rnd.nextInt(900)));
+    if (!mounted) {
+      _awaitingReply = false;
+      return;
+    }
+    setState(() => _typing = true);
+    final shownAt = DateTime.now();
     final res = await _repo.requestReply(messageId);
-    if (!mounted) return;
-    if (res.ok && res.reply != null) {
-      _onRealtimeInsert(res.reply!);
-      setState(() => _typing = false);
-    } else {
+    if (!mounted) {
+      _awaitingReply = false;
+      return;
+    }
+    if (!res.ok || res.reply == null) {
       setState(() {
         _typing = false;
+        _awaitingReply = false;
         final i = _messages.indexWhere((m) => m.id == messageId);
         if (i != -1) _messages[i].failed = true;
       });
       if (res.error != null) _toast(res.error!);
+      return;
     }
+    final reply = res.reply!;
+    final target =
+        (900 + reply.content.length * 38 + _rnd.nextInt(600)).clamp(1200, 7000);
+    final elapsed = DateTime.now().difference(shownAt).inMilliseconds;
+    final hold = target - elapsed;
+    if (hold > 0) await Future.delayed(Duration(milliseconds: hold));
+    if (!mounted) {
+      _awaitingReply = false;
+      return;
+    }
+    _awaitingReply = false;
+    setState(() => _typing = false);
+    _onRealtimeInsert(reply);
   }
 
   @override
@@ -275,11 +305,27 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
     }
     if (_c == null) return const _EmptyCompanion();
     final c = _c!;
+    final theme = themeFor(c.chatTheme);
     return Column(
       children: [
         _header(c),
         const Divider(height: 1),
-        Expanded(child: _messageList()),
+        Expanded(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned.fill(
+                child: Image.network(
+                  theme.wallpaper,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) =>
+                      Container(color: AppColors.conversationBg),
+                ),
+              ),
+              _messageList(theme),
+            ],
+          ),
+        ),
         if (_planActive) _composer() else _planEndedBar(),
       ],
     );
@@ -291,10 +337,16 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
     color: AppColors.panelBg,
     child: Row(
       children: [
-        _avatar(c, 42),
+        GestureDetector(
+          onTap: () => _openProfile(c),
+          child: CompanionAvatar(companion: c, size: 42),
+        ),
         const SizedBox(width: 12),
         Expanded(
-          child: Column(
+          child: GestureDetector(
+            onTap: () => _openProfile(c),
+            behavior: HitTestBehavior.opaque,
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -322,13 +374,14 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
                 ),
               ),
             ],
+            ),
           ),
         ),
         PopupMenuButton<String>(
           icon: const Icon(Icons.more_horiz, color: AppColors.body),
           color: Colors.white,
           onSelected: (v) {
-            if (v == 'info') _showInfo(c);
+            if (v == 'info') _openProfile(c);
             if (v == 'clear') _confirmClear(c);
           },
           itemBuilder: (_) => const [
@@ -340,7 +393,7 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
     ),
   );
 
-  Widget _messageList() {
+  Widget _messageList(CompanionTheme theme) {
     if (_messages.isEmpty && !_typing) {
       return Center(
         child: Text(
@@ -354,21 +407,21 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       itemCount: _messages.length + (_typing ? 1 : 0),
       itemBuilder: (_, i) {
-        if (i == _messages.length) return _typingBubble();
+        if (i == _messages.length) return _typingBubble(theme);
         final m = _messages[i];
         final prev = i > 0 ? _messages[i - 1] : null;
         final sep = _daySeparator(prev?.createdAt, m.createdAt);
         return Column(
           children: [
             if (sep != null) _dayChip(sep),
-            _bubble(m),
+            _bubble(m, theme),
           ],
         );
       },
     );
   }
 
-  Widget _bubble(AiMessage m) {
+  Widget _bubble(AiMessage m, CompanionTheme theme) {
     final mine = m.mine;
     return Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
@@ -379,7 +432,7 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
           padding: const EdgeInsets.fromLTRB(12, 9, 12, 7),
           constraints: const BoxConstraints(maxWidth: 440),
           decoration: BoxDecoration(
-            color: mine ? _purple : AppColors.conversationBg,
+            color: mine ? theme.mine : theme.their,
             borderRadius: BorderRadius.only(
               topLeft: const Radius.circular(14),
               topRight: const Radius.circular(14),
@@ -419,11 +472,8 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
   }
 
   Future<void> _retry(AiMessage m) async {
-    setState(() {
-      m.failed = false;
-      _typing = true;
-    });
-    await _ask(m.id);
+    setState(() => m.failed = false);
+    await _replyFlow(m.id);
   }
 
   Widget _image(String path) => Padding(
@@ -458,19 +508,21 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
     ),
   );
 
-  Widget _typingBubble() => Align(
+  Widget _typingBubble(CompanionTheme theme) => Align(
     alignment: Alignment.centerLeft,
     child: Container(
       margin: const EdgeInsets.symmetric(vertical: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
-        color: AppColors.conversationBg,
-        borderRadius: BorderRadius.circular(14),
+        color: theme.their,
+        borderRadius: const BorderRadius.only(
+          topLeft: Radius.circular(14),
+          topRight: Radius.circular(14),
+          bottomLeft: Radius.circular(4),
+          bottomRight: Radius.circular(14),
+        ),
       ),
-      child: Text(
-        '${_c!.name} is typing…',
-        style: const TextStyle(fontSize: 13, color: AppColors.meta),
-      ),
+      child: const _TypingDots(),
     ),
   );
 
@@ -608,58 +660,20 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
     });
   }
 
-  void _showInfo(AiCompanion c) => showDialog<void>(
-    context: context,
-    builder: (_) => AlertDialog(
-      title: Row(
-        children: [
-          _avatar(c, 40),
-          const SizedBox(width: 12),
-          Expanded(child: Text(c.name)),
-        ],
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _infoRow('Type', c.typeLabel),
-          if (c.ageRange.isNotEmpty) _infoRow('Age range', c.ageRange),
-          if (c.region.isNotEmpty) _infoRow('Region', c.region),
-          if (c.traits.isNotEmpty) _infoRow('Traits', c.traits.join(', ')),
-          const SizedBox(height: 10),
-          const Text(
-            'Change these in the SchatzApp mobile app',
-            style: TextStyle(fontSize: 12, color: AppColors.meta),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Close'),
-        ),
-      ],
-    ),
-  );
-
-  Widget _infoRow(String k, String v) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 4),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 92,
-          child: Text(
-            k,
-            style: const TextStyle(fontSize: 13, color: AppColors.meta),
-          ),
-        ),
-        Expanded(
-          child: Text(v, style: const TextStyle(fontSize: 13.5)),
-        ),
-      ],
-    ),
-  );
+  Future<void> _openProfile(AiCompanion c) async {
+    await showCompanionProfile(
+      context,
+      companion: c,
+      planActive: _planActive,
+      onCleared: () {
+        if (!mounted) return;
+        setState(() {
+          _messages.clear();
+          _ids.clear();
+        });
+      },
+    );
+  }
 
   String? _daySeparator(DateTime? prev, DateTime cur) {
     if (prev != null &&
@@ -708,51 +722,6 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
     ),
   );
 
-  Widget _avatar(AiCompanion c, double size) {
-    final letter = c.name.isNotEmpty ? c.name[0].toUpperCase() : 'A';
-    return Container(
-      width: size,
-      height: size,
-      decoration: const BoxDecoration(
-        shape: BoxShape.circle,
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFFB991F5), Color(0xFF7B3FE4)],
-        ),
-      ),
-      alignment: Alignment.center,
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Text(
-            letter,
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: size * 0.42,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          Positioned(
-            right: 0,
-            bottom: 0,
-            child: Container(
-              padding: const EdgeInsets.all(2),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                c.isPartner ? Icons.favorite : Icons.people,
-                size: size * 0.22,
-                color: _purple,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
 
 class _EmptyCompanion extends StatelessWidget {
@@ -787,6 +756,58 @@ class _EmptyCompanion extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Three dots bouncing one after another.
+class _TypingDots extends StatefulWidget {
+  const _TypingDots();
+
+  @override
+  State<_TypingDots> createState() => _TypingDotsState();
+}
+
+class _TypingDotsState extends State<_TypingDots>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (_, _) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: List.generate(3, (i) {
+            final t = (_c.value - i * 0.18) % 1.0;
+            final lift = t < 0.3 ? (1 - (t / 0.3 - 0.5).abs() * 2) : 0.0;
+            return Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 2.5),
+              child: Transform.translate(
+                offset: Offset(0, -4 * lift),
+                child: Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    color: AppColors.meta.withValues(alpha: 0.4 + 0.6 * lift),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      },
     );
   }
 }
