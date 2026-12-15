@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'dart:math';
 
 import '../../data/live/ai_companion_repo.dart';
+import '../../data/live/chat_cache.dart';
 import '../../data/live/sync_hub.dart';
 import '../../platform/web_files.dart';
 import '../../theme/app_theme.dart';
@@ -106,6 +107,19 @@ class _AiCompanionPageState extends State<AiCompanionPage> {
   }
 
   Future<void> _boot() async {
+    // Show the pre-loaded chat at once, then refresh quietly below.
+    final cache = ChatCache.instance;
+    if (cache.companion != null && cache.companionMessages != null) {
+      _c = cache.companion;
+      _messages
+        ..clear()
+        ..addAll(cache.companionMessages!);
+      _ids
+        ..clear()
+        ..addAll(cache.companionMessages!.map((m) => m.id));
+      if (mounted) setState(() => _loading = false);
+      _scrollToBottom();
+    }
     final c = await _repo.companion();
     final plan = await _repo.planActive();
     if (!mounted) return;

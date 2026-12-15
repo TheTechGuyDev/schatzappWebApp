@@ -1,4 +1,5 @@
 import 'package:go_router/go_router.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -607,7 +608,8 @@ class _CallDetails extends StatelessWidget {
                   const SizedBox(width: 14),
                   _ActionButton(
                     width: w,
-                    icon: Icons.chat_bubble_outline_rounded,
+                    icon: Icons.mode_comment_outlined,
+                    faIcon: FontAwesomeIcons.comment,
                     label: 'Message',
                     onTap: () => context.go('/chats'),
                   ),
@@ -633,10 +635,12 @@ class _ActionButton extends StatelessWidget {
     required this.label,
     required this.onTap,
     this.filled = false,
+    this.faIcon,
   });
 
   final double width;
   final IconData icon;
+  final FaIconData? faIcon;
   final String label;
   final VoidCallback onTap;
   final bool filled;
@@ -672,7 +676,9 @@ class _ActionButton extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, color: fg, size: 32),
+            faIcon != null
+                ? FaIcon(faIcon!, color: fg, size: 27)
+                : Icon(icon, color: fg, size: 32),
             const SizedBox(height: 8),
             Text(
               label,

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -8,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../auth/web_auth.dart';
 import '../../data/demo_data.dart';
 import '../../data/live/call_service.dart';
+import '../../data/live/chat_cache.dart';
 import '../../data/live/chat_repo.dart';
 import '../../data/live/conversation_feed.dart';
 import '../../data/live/support_repo.dart';
@@ -99,6 +101,8 @@ class _ChatsPageState extends State<ChatsPage> {
     if (_live) {
       _repo.addListener(_onData);
       _repo.start();
+      // Warm the AI Companion and support chats so they open instantly.
+      ChatCache.instance.warm();
       final w = ChatsPage.openWith;
       ChatsPage.openWith = null;
       if (w != null) {
@@ -1518,6 +1522,17 @@ class _ChatTileState extends State<_ChatTile> {
 
     final items = <PopupMenuEntry<int>>[];
     if (isSupport) {
+      items.add(PopupMenuItem(
+        value: 4,
+        child: Row(
+          children: [
+            const FaIcon(FontAwesomeIcons.comment,
+                size: 18, color: AppColors.heading),
+            const SizedBox(width: 12),
+            Text('Open chat with ${chat.name}'),
+          ],
+        ),
+      ));
       items.add(item(3, Icons.delete_outline, 'Delete chat'));
     } else {
       items.add(item(
@@ -1548,6 +1563,7 @@ class _ChatTileState extends State<_ChatTile> {
     if (v == 1) widget.onPin(!pinned);
     if (v == 2) widget.onArchive?.call(!archived);
     if (v == 3) widget.onDelete?.call();
+    if (v == 4) widget.onTap();
   }
 
   @override
@@ -2649,6 +2665,15 @@ class _BusinessResultTile extends StatelessWidget {
                       ),
                     ),
                   ],
+                ),
+              ),
+              IconButton(
+                onPressed: onTap,
+                tooltip: 'Open chat',
+                icon: const FaIcon(
+                  FontAwesomeIcons.comment,
+                  size: 18,
+                  color: AppColors.primary,
                 ),
               ),
             ],

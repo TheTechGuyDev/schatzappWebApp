@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -507,7 +508,7 @@ class _MoreButton extends StatelessWidget {
           PopupMenuItem(
             value: 'Open chat',
             child: ListTile(
-              leading: Icon(Icons.chat_bubble_outline_rounded),
+              leading: FaIcon(FontAwesomeIcons.comment),
               title: Text('Open chat'),
             ),
           ),

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:web/web.dart' as web;
 
+import '../../data/live/chat_cache.dart';
 import '../../data/live/support_repo.dart';
 import '../../platform/web_files.dart';
 import '../../theme/app_theme.dart';
@@ -238,6 +239,19 @@ class _SupportChatViewState extends State<SupportChatView> {
   }
 
   Future<void> _boot() async {
+    // Show the pre-loaded snapshot at once, then refresh quietly.
+    final cached = ChatCache.instance.supportByUsername(widget.username);
+    if (cached != null) {
+      _m = cached.merchant;
+      _hiddenAt = cached.hiddenAt;
+      _messages = cached.messages;
+      _cases = cached.cases;
+      if (mounted) setState(() => _loading = false);
+      _scrollToBottom();
+      _ch = _repo.channel(_m!.id, onChange: _reload);
+      await _reload();
+      return;
+    }
     final m = await _repo.merchant(widget.username);
     if (!mounted) return;
     if (m == null) {
@@ -595,13 +609,26 @@ class _SupportChatViewState extends State<SupportChatView> {
             if (label != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 3),
-                child: Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: mine ? Colors.white : accentText(context),
-                  ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      msg.sender == 'ai'
+                          ? Icons.smart_toy_outlined
+                          : Icons.support_agent,
+                      size: 14,
+                      color: mine ? Colors.white : accentText(context),
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: mine ? Colors.white : accentText(context),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             if (msg.isBlocked) _blockedRow(msg, mine),

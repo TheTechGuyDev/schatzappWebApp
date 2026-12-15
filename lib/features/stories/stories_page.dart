@@ -1,4 +1,5 @@
 import 'package:go_router/go_router.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -2176,8 +2177,8 @@ class _ViewerRowState extends State<_ViewerRow> {
         padding: EdgeInsets.zero,
         tooltip: 'Message',
         onPressed: widget.onMessage,
-        icon: const Icon(
-          Icons.chat_bubble_outline_rounded,
+        icon: const FaIcon(
+          FontAwesomeIcons.comment,
           color: Color(0xFF111B21),
           size: 25,
         ),

@@ -625,7 +625,8 @@ class _ContactInfoPanelState extends State<ContactInfoPanel> {
                 Row(
                   children: [
                     _ActionCard(
-                      icon: Icons.chat_bubble_outline_rounded,
+                      icon: Icons.mode_comment_outlined,
+                      faIcon: FontAwesomeIcons.comment,
                       label: 'Message',
                       onTap: widget.onMessage,
                     ),
@@ -657,7 +658,7 @@ class _ContactInfoPanelState extends State<ContactInfoPanel> {
                           _plain(_More.clear, 'Clear chat'),
                           if (group)
                             _danger(_More.exitGroup, 'Exit group')
-                          else
+                          else if (!_repo.isMySpace(c))
                             blocked
                                 ? _plain(_More.block, 'Unblock $name')
                                 : _danger(_More.block, 'Block $name'),
@@ -1170,9 +1171,11 @@ class _ActionCard extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    this.faIcon,
   });
 
   final IconData icon;
+  final FaIconData? faIcon;
   final String label;
   final VoidCallback onTap;
 
@@ -1182,16 +1185,17 @@ class _ActionCard extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(14),
         onTap: onTap,
-        child: _ActionCardBody(icon: icon, label: label),
+        child: _ActionCardBody(icon: icon, faIcon: faIcon, label: label),
       ),
     );
   }
 }
 
 class _ActionCardBody extends StatelessWidget {
-  const _ActionCardBody({required this.icon, required this.label});
+  const _ActionCardBody({required this.icon, required this.label, this.faIcon});
 
   final IconData icon;
+  final FaIconData? faIcon;
   final String label;
 
   @override
@@ -1213,7 +1217,9 @@ class _ActionCardBody extends StatelessWidget {
       ),
       child: Column(
         children: [
-          Icon(icon, color: AppColors.accent, size: 26),
+          faIcon != null
+              ? FaIcon(faIcon!, color: AppColors.accent, size: 22)
+              : Icon(icon, color: AppColors.accent, size: 26),
           const SizedBox(height: 4),
           Text(
             label,
