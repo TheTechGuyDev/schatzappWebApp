@@ -81,6 +81,7 @@ class SupportMessage {
     this.filePath,
     this.fileName,
     this.fileMime,
+    this.fileBlocked,
   });
   final String id;
   final String caseId;
@@ -91,8 +92,10 @@ class SupportMessage {
   final String? filePath;
   final String? fileName;
   final String? fileMime;
+  final String? fileBlocked; // reason text when a file was blocked
 
-  bool get hasFile => (filePath ?? '').isNotEmpty;
+  bool get isBlocked => (fileBlocked ?? '').isNotEmpty;
+  bool get hasFile => !isBlocked && (filePath ?? '').isNotEmpty;
   bool get isImage => (fileMime ?? '').startsWith('image/');
 
   static SupportMessage fromRow(Map<String, dynamic> r) => SupportMessage(
@@ -106,6 +109,7 @@ class SupportMessage {
     filePath: r['file_path'] as String?,
     fileName: r['file_name'] as String?,
     fileMime: r['file_mime'] as String?,
+    fileBlocked: r['file_blocked'] as String?,
   );
 }
 
@@ -201,7 +205,7 @@ class SupportRepo {
           .from('support_messages')
           .select(
             'id, case_id, sender, agent_name, body, created_at, '
-            'file_path, file_name, file_mime',
+            'file_path, file_name, file_mime, file_blocked',
           )
           .eq('merchant_id', merchantId)
           .eq('customer_id', me);
@@ -276,16 +280,26 @@ class SupportRepo {
             bytes,
             fileOptions: FileOptions(contentType: mime, upsert: false),
           );
-      await _sb.rpc('sp_support_send_file', params: {
-        'p_case': caseId,
-        'p_path': path,
-        'p_name': fileName,
-        'p_mime': mime,
-        'p_size': bytes.length,
-      });
-      return null;
-    } on PostgrestException catch (e) {
-      return e.message;
+      // The file goes through a safety check in the edge function, which
+      // records the message (and may block photos). Uses the user's session.
+      final res = await _sb.functions.invoke(
+        'schatzpay/support/send-file',
+        body: {
+          'case_id': caseId,
+          'path': path,
+          'name': fileName,
+          'mime': mime,
+          'size': bytes.length,
+        },
+      );
+      final data = res.data;
+      final map = data is Map ? data : const {};
+      if (map['success'] == true) return null;
+      return (map['message'] as String?) ?? 'Could not send the file. Try again.';
+    } on FunctionException catch (e) {
+      final d = e.details;
+      final msg = d is Map ? d['message'] as String? : null;
+      return msg ?? 'Could not send the file. Try again.';
     } catch (_) {
       return 'Could not send the file. Try again.';
     }

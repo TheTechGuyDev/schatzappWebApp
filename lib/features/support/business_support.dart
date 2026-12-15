@@ -604,6 +604,7 @@ class _SupportChatViewState extends State<SupportChatView> {
                   ),
                 ),
               ),
+            if (msg.isBlocked) _blockedRow(msg, mine),
             if (msg.hasFile) _fileRow(msg, mine),
             if (msg.body.isNotEmpty)
               SelectableText(
@@ -615,6 +616,31 @@ class _SupportChatViewState extends State<SupportChatView> {
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _blockedRow(SupportMessage msg, bool mine) {
+    final fg = mine ? Colors.white : AppColors.body;
+    return Padding(
+      padding: EdgeInsets.only(bottom: msg.body.isNotEmpty ? 6 : 0),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.block, size: 18, color: fg),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              msg.fileBlocked ?? 'This file was blocked.',
+              style: TextStyle(
+                fontSize: 14,
+                fontStyle: FontStyle.italic,
+                color: fg,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
